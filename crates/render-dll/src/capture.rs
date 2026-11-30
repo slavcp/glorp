@@ -27,6 +27,7 @@ struct Capture {
     pid: u32,
     main_swapchain: Option<usize>,
     last_main_present: Instant,
+    view: usize,
     mapping: usize,
     frame_event: usize,
     /// Open NT handle (as `usize`) that keeps the `GlorpCaptureTex_<pid>` name resolvable. Must
@@ -45,6 +46,11 @@ impl Drop for Capture {
     fn drop(&mut self) {
         crate::debug_print!("capture: dropping state for pid {}", self.pid);
         unsafe {
+            if self.view != 0 {
+                let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.view as *mut c_void,
+                });
+            }
             let mapping = HANDLE(self.mapping as *mut _);
             if !mapping.0.is_null() {
                 let _ = CloseHandle(mapping);
@@ -121,6 +127,8 @@ pub fn capture_init() {
             Ok(e) => e,
             Err(_e) => {
                 crate::debug_print!("capture: CreateEventW failed: {_e}");
+                let _ = UnmapViewOfFile(view);
+                let _ = CloseHandle(mapping);
                 return;
             }
         };
@@ -131,6 +139,7 @@ pub fn capture_init() {
             pid,
             main_swapchain: None,
             last_main_present: Instant::now(),
+            view: view.Value as usize,
             mapping: mapping.0 as usize,
             frame_event: frame_event.0 as usize,
             shared_handle: None,
@@ -328,9 +337,9 @@ pub fn capture_on_present(swapchain: *mut c_void) {
 /// releases the COM objects; named objects vanish when their last handle closes (process exit too).
 pub fn capture_cleanup() {
     crate::debug_print!("capture: cleanup started");
+    INFO_PTR.store(0, Ordering::Release);
     if let Ok(mut guard) = CAPTURE.lock() {
         *guard = None;
     }
-    INFO_PTR.store(0, Ordering::Release);
     crate::debug_print!("capture: cleanup completed");
 }
