@@ -2,6 +2,7 @@ import styles from "./components/base.css";
 import "./utils.js";
 
 let initialLoad = true;
+let handleMouseWheel;
 window.OffCliV = true;
 window.closeClient = () => window.chrome.webview.postMessage({ type: "close" });
 
@@ -15,7 +16,11 @@ window.glorp = new Promise((resolve) => {
 
 	window.chrome.webview.addEventListener("message", handler);
 	window.chrome.webview.postMessage({ type: "get-info" });
-}).then((data) => (window.glorp = data));
+}).then((data) => {
+	if (handleMouseWheel) data.handleMouseWheel = handleMouseWheel;
+	window.glorp = data;
+	return data;
+});
 
 document.addEventListener(
 	"DOMContentLoaded",
@@ -30,11 +35,18 @@ document.addEventListener(
 
 		hook(HTMLCanvasElement, "addEventListener", (args) => {
 			const [type, listener] = args;
-			if (type === "wheel") window.glorp.handleMouseWheel = (deltaY) => listener(new WheelEvent("wheel", { deltaY }));
+			if (type === "wheel") {
+				handleMouseWheel = (deltaY) => {
+					if (!deltaY) return;
+					const wheelDeltaY = Math.sign(deltaY) * Math.max(1, Math.round(Math.abs(deltaY) * 120));
+					listener(new WheelEvent("wheel", { deltaY, wheelDeltaY }));
+				};
+				window.glorp.handleMouseWheel = handleMouseWheel;
+			}
 		});
 
 		window.chrome.webview.addEventListener("message", (event) => {
-			if (event.data?.mouseWheel !== undefined) window.glorp.handleMouseWheel?.(event.data.mouseWheel);
+			if (event.data?.mouseWheel !== undefined) handleMouseWheel?.(event.data.mouseWheel);
 		});
 
 		hook(HTMLCanvasElement, "requestPointerLock", function (args, original) {
