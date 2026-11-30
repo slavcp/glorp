@@ -277,7 +277,10 @@ pub fn handle_web_message(
             let setting = if status == "game" { "throttle" } else { "inMenuThrottle" };
             utils::set_cpu_throttling(webview, config(setting, 1.0))?;
         }
-        ClientMessage::Close => unsafe { PostQuitMessage(0) },
+        ClientMessage::Close => {
+            main_window.save_state();
+            unsafe { PostQuitMessage(0) };
+        }
         ClientMessage::ClearCache => {
             // keep dedupe cache in sync
             utils::set_cpu_throttling(webview, 1.0)?;

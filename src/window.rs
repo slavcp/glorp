@@ -3,7 +3,7 @@ use anyhow::Context;
 use std::{
     env, process, slice,
     sync::{
-        self, Once,
+        self, Arc, Mutex, Once,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -53,7 +53,7 @@ pub struct Window {
     pub env: ICoreWebView2Environment,
     pub controller: ICoreWebView2Controller,
     pub webview: ICoreWebView2,
-    pub state: WindowState,
+    pub state: Arc<Mutex<WindowState>>,
     pub widget_wnd: Option<HWND>,
     pub is_subwindow: bool,
 }
@@ -68,7 +68,7 @@ impl Window {
             env,
             controller,
             webview,
-            state,
+            state: Arc::new(Mutex::new(state)),
             widget_wnd,
             is_subwindow: false,
         };
@@ -80,24 +80,51 @@ impl Window {
         Ok(window)
     }
 
-    pub fn toggle_fullscreen(&mut self) -> anyhow::Result<()> {
+    pub fn save_state(&self) {
+        if self.is_subwindow {
+            return;
+        }
         unsafe {
-            if self.state.fullscreen {
+            let styles = GetWindowLongPtrW(self.hwnd, GWL_STYLE) as u32;
+            let fullscreen = (styles & WS_OVERLAPPEDWINDOW.0) == 0;
+            let mut state = self.state.lock().unwrap();
+            state.fullscreen = fullscreen;
+            if !fullscreen && !IsIconic(self.hwnd).as_bool() {
+                let mut rect = RECT::default();
+                if GetWindowRect(self.hwnd, &mut rect).is_ok() {
+                    state.position = Position::from(rect);
+                }
+            }
+            utils::set_config("lastPosition", *state);
+        }
+    }
+
+    pub fn toggle_fullscreen(&mut self) -> anyhow::Result<()> {
+        let (currently_fullscreen, restore_pos) = {
+            let state = self.state.lock().unwrap();
+            (state.fullscreen, state.position)
+        };
+
+        unsafe {
+            if currently_fullscreen {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_VISIBLE.0 | WS_OVERLAPPEDWINDOW.0) as _);
 
                 SetWindowPos(
                     self.hwnd,
                     Some(HWND_TOP),
-                    self.state.position.left,
-                    self.state.position.top,
-                    self.state.position.right - self.state.position.left,
-                    self.state.position.bottom - self.state.position.top,
+                    restore_pos.left,
+                    restore_pos.top,
+                    restore_pos.right - restore_pos.left,
+                    restore_pos.bottom - restore_pos.top,
                     SWP_NOZORDER | SWP_FRAMECHANGED,
                 )?;
+                apply_titlebar_theme(self.hwnd);
             } else {
-                let mut rect = RECT::default();
-                GetWindowRect(self.hwnd, &mut rect)?;
-                self.state.position = Position::from(rect);
+                if !IsIconic(self.hwnd).as_bool() {
+                    let mut rect = RECT::default();
+                    GetWindowRect(self.hwnd, &mut rect)?;
+                    self.state.lock().unwrap().position = Position::from(rect);
+                }
 
                 let h_monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
 
@@ -120,7 +147,7 @@ impl Window {
                     SWP_NOZORDER | SWP_FRAMECHANGED,
                 )?;
             }
-            self.state.fullscreen = !self.state.fullscreen;
+            self.state.lock().unwrap().fullscreen = !currently_fullscreen;
         }
         Ok(())
     }
@@ -204,6 +231,21 @@ fn apply_titlebar_theme(hwnd: HWND) {
     }
 }
 
+fn default_windowed_position() -> Position {
+    let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let screen_height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    let window_width = (screen_width as f32 * 0.8) as i32;
+    let window_height = (screen_height as f32 * 0.8) as i32;
+    let left = (screen_width - window_width) / 2;
+    let top = (screen_height - window_height) / 2;
+    Position {
+        left,
+        top,
+        right: left + window_width,
+        bottom: top + window_height,
+    }
+}
+
 pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<WindowState>) -> anyhow::Result<(HWND, WindowState)> {
     unsafe {
         let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -236,55 +278,32 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
         let screen_width = GetSystemMetrics(SM_CXSCREEN);
         let screen_height = GetSystemMetrics(SM_CYSCREEN);
 
-        fn windowed_size(state: &mut WindowState) {
-            let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-            let screen_height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-            let window_width = (screen_width as f32 * 0.8) as i32;
-            let window_height = (screen_height as f32 * 0.8) as i32;
-            let left = (screen_width - window_width) / 2;
-            let top = (screen_height - window_height) / 2;
-            state.fullscreen = false;
-            state.position = Position {
-                left,
-                top,
-                right: left + window_width,
-                bottom: top + window_height,
-            };
-        }
-
-        let mut state: WindowState = {
-            // fallback
-            let mut creation_state = WindowState {
+        let mut state: WindowState = match start_mode {
+            "Borderless Fullscreen" => WindowState {
                 fullscreen: true,
+                position: default_windowed_position(),
+            },
+            "Maximized" => WindowState {
+                fullscreen: false,
                 position: Position {
                     left: 0,
                     top: 0,
                     right: screen_width,
                     bottom: screen_height,
                 },
-            };
-            match start_mode {
-                "Borderless Fullscreen" => {}
-                "Maximized" => {
-                    creation_state.fullscreen = false;
-                }
-                "Remember Previous" => {
-                    if let Some(init_state) = init_state {
-                        creation_state = init_state;
-                    }
-                }
-                "Custom" => {
-                    if let Some(init_state) = init_state {
-                        creation_state = init_state;
-                    } else {
-                        windowed_size(&mut creation_state);
-                    }
-                }
-                _ => {
-                    windowed_size(&mut creation_state);
-                }
-            }
-            creation_state
+            },
+            "Remember Previous" => init_state.unwrap_or_else(|| WindowState {
+                fullscreen: true,
+                position: default_windowed_position(),
+            }),
+            "Custom" => init_state.unwrap_or_else(|| WindowState {
+                fullscreen: false,
+                position: default_windowed_position(),
+            }),
+            _ => WindowState {
+                fullscreen: false,
+                position: default_windowed_position(),
+            },
         };
 
         let rect = RECT {
@@ -295,9 +314,16 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
         };
 
         // check if its on another monitor or off-screen
-        let h_monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+        let valid_size = rect.right > rect.left && rect.bottom > rect.top;
+        let h_monitor = if valid_size {
+            MonitorFromRect(&rect, MONITOR_DEFAULTTONULL)
+        } else {
+            HMONITOR::default()
+        };
+
         let (x, y, width, height) = if h_monitor.is_invalid() {
             state.fullscreen = false;
+            state.position = default_windowed_position();
             (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT)
         } else {
             let mut monitor = MONITORINFO {
@@ -312,7 +338,23 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
             let clamped_x = rect.left.clamp(monitor.rcWork.left, monitor.rcWork.left.max(monitor.rcWork.right - w));
             let clamped_y = rect.top.clamp(monitor.rcWork.top, monitor.rcWork.top.max(monitor.rcWork.bottom - h));
 
-            (clamped_x, clamped_y, w, h)
+            state.position = Position {
+                left: clamped_x,
+                top: clamped_y,
+                right: clamped_x + w,
+                bottom: clamped_y + h,
+            };
+
+            if state.fullscreen {
+                (
+                    monitor.rcMonitor.left,
+                    monitor.rcMonitor.top,
+                    monitor.rcMonitor.right - monitor.rcMonitor.left,
+                    monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+                )
+            } else {
+                (clamped_x, clamped_y, w, h)
+            }
         };
 
         let hwnd: HWND = CreateWindowExW(
@@ -334,6 +376,7 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
 
         if state.fullscreen {
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_VISIBLE.0) as _);
+            SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)?;
         }
 
         Ok((hwnd, state))
@@ -359,7 +402,7 @@ where
                         env: env_,
                         controller: controller.clone(),
                         webview,
-                        state,
+                        state: Arc::new(Mutex::new(state)),
                         widget_wnd: None,
                         is_subwindow: true,
                     });
@@ -545,16 +588,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_DESTROY => {
                 let _ = window.controller.Close();
-
-                if !window.is_subwindow {
-                    let mut rect = RECT::default();
-                    if GetWindowRect(hwnd, &mut rect).is_ok() {
-                        window.state.position = Position::from(rect);
-                    }
-                    let styles = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-                    window.state.fullscreen = (styles & WS_OVERLAPPEDWINDOW.0) == 0;
-                    utils::set_config("lastPosition", window.state);
-                }
+                window.save_state();
 
                 drop(Box::from_raw(window_data_ptr));
                 if WINDOW_COUNT.fetch_sub(1, Ordering::SeqCst) == 1 {
