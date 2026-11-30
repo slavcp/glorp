@@ -1,3 +1,4 @@
+use glorp_common::{CAPTURE_INFO_SIZE, CAPTURE_MAGIC, CAPTURE_VERSION, GlorpCaptureInfo, READER_ACTIVE, wide_str};
 use std::{
     ffi::c_void,
     sync::{
@@ -17,23 +18,6 @@ use windows::{
     },
     core::*,
 };
-
-/// "GCRP" little-endian — validates the control block in the consumer.
-const MAGIC: u32 = 0x5052_4347;
-const VERSION: u32 = 1;
-/// Control block layout — see docs/obs-shared-capture.md §4.
-/// MUST remain byte-for-byte compatible with what the consumer reads.
-#[repr(C, packed)]
-struct GlorpCaptureInfo {
-    magic: u32,
-    version: u32,
-    width: u32,
-    height: u32,
-    format: u32,
-    flags: u32,
-    frame_counter: u64,
-    reserved: [u64; 2],
-}
 
 /// Raw pointer to the mapped control block, kept in an atomic so the hot present path can read
 /// `READER_ACTIVE` without taking the (uncontended) state mutex. 0 = capture not initialized.
@@ -95,14 +79,6 @@ impl Capture {
 
 static CAPTURE: LazyLock<Mutex<Option<Capture>>> = LazyLock::new(|| Mutex::new(None));
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-/// Control block bit0 — set by the reader while a capture session is active.
-const READER_ACTIVE: u32 = 0x1;
-/// Control block mapping size (fixed; struct is 48 bytes).
-const INFO_SIZE: usize = 64;
 /// Create the PID-scoped named control block + frame event and map the control block.
 /// Best-effort & non-fatal: if anything fails, capture simply stays off and the existing
 /// frame-timing feature keeps working. Called from `attach()`.
@@ -110,10 +86,17 @@ pub fn capture_init() {
     let pid = unsafe { GetCurrentProcessId() };
     crate::debug_print!("capture: initialization started for pid {pid}");
     unsafe {
-        let info_name = wide(&format!("GlorpCaptureInfo_{pid}"));
-        let event_name = wide(&format!("GlorpCaptureFrame_{pid}"));
+        let info_name = wide_str(format!("GlorpCaptureInfo_{pid}"));
+        let event_name = wide_str(format!("GlorpCaptureFrame_{pid}"));
 
-        let mapping = match CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, INFO_SIZE as u32, PCWSTR(info_name.as_ptr())) {
+        let mapping = match CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            None,
+            PAGE_READWRITE,
+            0,
+            CAPTURE_INFO_SIZE as u32,
+            PCWSTR(info_name.as_ptr()),
+        ) {
             Ok(m) => m,
             Err(_e) => {
                 crate::debug_print!("capture: CreateFileMappingW failed: {_e}");
@@ -121,7 +104,7 @@ pub fn capture_init() {
             }
         };
 
-        let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, INFO_SIZE);
+        let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, CAPTURE_INFO_SIZE);
         if view.Value.is_null() {
             crate::debug_print!("capture: MapViewOfFile failed");
             let _ = CloseHandle(mapping);
@@ -129,10 +112,10 @@ pub fn capture_init() {
         }
 
         // Zero, then stamp the producer-owned header fields.
-        std::ptr::write_bytes(view.Value as *mut u8, 0, INFO_SIZE);
-        let info = view.Value as *mut GlorpCaptureInfo;
-        std::ptr::addr_of_mut!((*info).magic).write_unaligned(MAGIC);
-        std::ptr::addr_of_mut!((*info).version).write_unaligned(VERSION);
+        std::ptr::write_bytes(view.Value as *mut u8, 0, CAPTURE_INFO_SIZE);
+        let info = &*(view.Value as *const GlorpCaptureInfo);
+        info.magic.store(CAPTURE_MAGIC, Ordering::Release);
+        info.version.store(CAPTURE_VERSION, Ordering::Release);
 
         let frame_event = match CreateEventW(None, false, false, PCWSTR(event_name.as_ptr())) {
             Ok(e) => e,
@@ -175,7 +158,6 @@ pub fn capture_on_swapchain(_swapchain: *mut c_void, device: Option<ID3D11Device
         && let Some(c) = guard.as_mut()
     {
         crate::debug_print!("capture: swap chain changed, device available: {}", device.is_some());
-        // c.release_shared();
         if device.is_some() {
             c.device = device;
         }
@@ -223,7 +205,7 @@ fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) {
     };
 
     // Publish a name so the OBS process can open it by name (raw handles never cross processes).
-    let tex_name = wide(&format!("GlorpCaptureTex_{}", c.pid));
+    let tex_name = wide_str(format!("GlorpCaptureTex_{}", c.pid));
     let res: IDXGIResource1 = match tex.cast() {
         Ok(r) => r,
         Err(_error) => {
@@ -249,13 +231,12 @@ fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) {
     crate::debug_print!("capture: shared texture ready {w}x{h}, format {format}");
 
     // Publish dims/format so the reader knows what to open.
-    unsafe {
-        let info_ptr = INFO_PTR.load(Ordering::Acquire) as *mut GlorpCaptureInfo;
-        if !info_ptr.is_null() {
-            std::ptr::addr_of_mut!((*info_ptr).width).write_unaligned(w);
-            std::ptr::addr_of_mut!((*info_ptr).height).write_unaligned(h);
-            std::ptr::addr_of_mut!((*info_ptr).format).write_unaligned(format);
-        }
+    let info_ptr = INFO_PTR.load(Ordering::Acquire) as *const GlorpCaptureInfo;
+    if !info_ptr.is_null() {
+        let info = unsafe { &*info_ptr };
+        info.width.store(w, Ordering::Release);
+        info.height.store(h, Ordering::Release);
+        info.format.store(format, Ordering::Release);
     }
 }
 
@@ -267,10 +248,9 @@ pub fn capture_on_present(swapchain: *mut c_void) {
         return;
     }
     // Fast path — no reader attached: zero capture work.
-    unsafe {
-        if (*(info_ptr as *const GlorpCaptureInfo)).flags & READER_ACTIVE == 0 {
-            return;
-        }
+    let info = unsafe { &*(info_ptr as *const GlorpCaptureInfo) };
+    if info.flags.load(Ordering::Relaxed) & READER_ACTIVE == 0 {
+        return;
     }
 
     if let Ok(mut guard) = CAPTURE.lock() {
@@ -337,9 +317,8 @@ pub fn capture_on_present(swapchain: *mut c_void) {
         unsafe { context.CopyResource(shared, &back) };
 
         // Signal a fresh, safe-to-copy frame and advance the counter.
+        info.frame_counter.fetch_add(1, Ordering::Release);
         unsafe {
-            let info = &mut *(info_ptr as *mut GlorpCaptureInfo);
-            info.frame_counter = info.frame_counter.wrapping_add(1);
             let _ = SetEvent(HANDLE(c.frame_event as *mut _));
         }
     }

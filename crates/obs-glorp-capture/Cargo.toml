@@ -7,15 +7,15 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
+glorp-common = { path = "../glorp-common" }
 windows = { version = "0.62.2", features = [
-    "Win32_Graphics_Direct3D11",
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Memory",
-    "Win32_System_Threading",
+	"Win32_Graphics_Direct3D11",
+	"Win32_Foundation",
+	"Win32_Security",
+	"Win32_System_Diagnostics_Debug",
+	"Win32_System_LibraryLoader",
+	"Win32_System_Memory",
+	"Win32_System_Threading",
 ] }
 
 [features]

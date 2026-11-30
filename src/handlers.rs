@@ -1,8 +1,9 @@
-use crate::{debug_print, modules, utils, utils::config, window};
+use crate::{modules, utils, utils::config, window};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
+use glorp_common::{SharedTimingState, debug_print};
 use std::{
     process, result,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
@@ -220,10 +221,10 @@ pub fn handle_web_message(
             if *setting == "renderFpsLimit"
                 && let Ok(fps_limit) = value.parse::<u64>()
             {
-                let ptr = crate::app::SHARED_STATS_PTR.load(std::sync::atomic::Ordering::SeqCst);
+                let ptr = crate::app::SHARED_STATS_PTR.load(Ordering::SeqCst);
                 if ptr != 0 {
                     unsafe {
-                        (*(ptr as *mut crate::app::SharedStats)).target_fps = fps_limit;
+                        (*(ptr as *const SharedTimingState)).target_fps.store(fps_limit, Ordering::Relaxed);
                     }
                 }
             }

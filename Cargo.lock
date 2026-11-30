@@ -198,6 +198,7 @@ dependencies = [
  "discord-rich-presence",
  "dns-lookup",
  "embed-resource",
+ "glorp-common",
  "obs-glorp-capture",
  "ping-rs",
  "regex",
@@ -209,6 +210,13 @@ dependencies = [
  "ureq",
  "webview-dll",
  "webview2-com",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "glorp-common"
+version = "0.1.0"
+dependencies = [
  "windows 0.62.2",
 ]
 
@@ -294,6 +302,7 @@ dependencies = [
 name = "obs-glorp-capture"
 version = "0.1.0"
 dependencies = [
+ "glorp-common",
  "windows 0.62.2",
 ]
 
@@ -385,6 +394,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "render-dll"
 version = "0.1.0"
 dependencies = [
+ "glorp-common",
  "minhook",
  "windows 0.62.2",
 ]
@@ -761,6 +771,7 @@ dependencies = [
 name = "webview-dll"
 version = "0.1.0"
 dependencies = [
+ "glorp-common",
  "windows 0.62.2",
 ]
 

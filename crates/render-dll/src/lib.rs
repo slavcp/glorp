@@ -1,3 +1,5 @@
+pub use glorp_common::debug_print;
+use glorp_common::{FRAME_TIMING_NAME, SharedTimingState};
 use minhook::MinHook;
 use std::{
     cell,
@@ -34,31 +36,6 @@ struct SendHandle(pub HANDLE);
 
 unsafe impl Send for SendHandle {}
 unsafe impl Sync for SendHandle {}
-
-// 24 bytes for SharedState
-#[repr(C)]
-struct SharedState {
-    frame_ns: u64, // 8 bytes
-    fps: u64,      // 8 bytes
-    // another 8 bytes free
-    target_fps: u64, // 8 bytes
-}
-
-#[macro_export]
-macro_rules! debug_print {
-    ($($arg:tt)*) => {
-        if cfg!(feature = "verbose-logs") {
-            let msg = format!($($arg)*);
-            let wide: Vec<u16> = msg.encode_utf16().chain(Some(0)).collect();
-            #[allow(unused_unsafe)]
-            unsafe {
-                ::windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(
-                    ::windows::core::PCWSTR(wide.as_ptr()),
-                );
-            }
-        }
-    };
-}
 
 fn get_idxgi() -> Result<(IDXGIFactory2, IDXGISwapChain1)> {
     unsafe {
@@ -125,11 +102,11 @@ fn attach() {
     debug_print!("render: attach started, pid={}", unsafe { GetCurrentProcessId() });
     unsafe {
         capture::capture_init();
-        match OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, w!("GlorpFrameTiming")) {
+        match OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, FRAME_TIMING_NAME) {
             Ok(mapping) => {
                 debug_print!("render: opened frame timing mapping={mapping:?}");
-                // 24 bytes for SharedState
-                let ptr = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 24);
+                // 24 bytes for SharedTimingState
+                let ptr = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<SharedTimingState>());
                 if !ptr.Value.is_null() {
                     SHARED_MEM_PTR.store(ptr.Value as u64, Ordering::Release);
                     debug_print!("render: mapped frame timing state={:?}", ptr.Value);
@@ -187,10 +164,7 @@ unsafe extern "system" fn create_swapchain_hk(
             let result = original_fn(this, pdevice, pdesc, prestricttooutput, ppswapchain);
 
             // new swapchain creation can be on the same address as a destroyed one, so purge stale wait handle
-            if result.is_ok()
-                && !ppswapchain.is_null()
-                && WAIT_HANDLE.write().unwrap().remove(&(*ppswapchain as usize)).is_some()
-            {
+            if result.is_ok() && !ppswapchain.is_null() && WAIT_HANDLE.write().unwrap().remove(&(*ppswapchain as usize)).is_some() {
                 debug_print!("render: purged stale wait handle for reused swapchain address {:?}", *ppswapchain);
                 // bump when WAIT_HANDLE changes so the per-thread caches in present_hk drop stale entries
                 WAIT_HANDLE_GENERATION.fetch_add(1, Ordering::Release);
@@ -349,12 +323,12 @@ unsafe extern "system" fn present_hk(
                     FRAME_NS_EMA.with(|avg| {
                         let next = if avg.get() == 0 { frame_ns } else { (avg.get() * 31 + frame_ns) / 32 };
                         avg.set(next);
-                        let shared = &mut *(ptr as *mut SharedState);
+                        let shared = &*(ptr as *const SharedTimingState);
                         // back-to-back presents can land within timer resolution so keep the div safe
                         let fps = 1_000_000_000u64.checked_div(next).unwrap_or(0);
 
-                        shared.frame_ns = next;
-                        shared.fps = fps;
+                        shared.frame_ns.store(next, Ordering::Relaxed);
+                        shared.fps.store(fps, Ordering::Relaxed);
                     });
                 }
 
@@ -368,7 +342,7 @@ unsafe extern "system" fn present_hk(
                     if now.duration_since(diagnostic_start) >= std::time::Duration::from_secs(10) {
                         let ema_ns = FRAME_NS_EMA.get();
                         let ema_fps = 1_000_000_000u64.checked_div(ema_ns).unwrap_or(0);
-                        let target_fps = (*(ptr as *const SharedState)).target_fps;
+                        let target_fps = (*(ptr as *const SharedTimingState)).target_fps.load(Ordering::Relaxed);
                         let has_wait_handle = WAIT_HANDLE.read().unwrap().contains_key(&(p_this as usize));
                         debug_print!(
                             "render: 10s stats thread_id={} presents={} ema_fps={} ema_ms={:.3} max_frame_ms={:.3} target_fps={} wait_handle={}",
@@ -419,7 +393,7 @@ unsafe extern "system" fn present_hk(
         };
 
         // limiter (main swapchain only)
-        let target_fps = (*(ptr as *const SharedState)).target_fps;
+        let target_fps = (*(ptr as *const SharedTimingState)).target_fps.load(Ordering::Relaxed);
         if handle_opt.is_some()
             && let Some(nanos) = 1_000_000_000u64.checked_div(target_fps)
         {
@@ -450,7 +424,11 @@ unsafe extern "system" fn present_hk(
 
             // make sure sleep doesn't overshoot by scheduling next frame from deadline and not wakeup
             let after = std::time::Instant::now();
-            let next_ref = if after.duration_since(deadline) > target_frame_time { after } else { deadline };
+            let next_ref = if after.duration_since(deadline) > target_frame_time {
+                after
+            } else {
+                deadline
+            };
             *GLOBAL_LIMIT_CLOCK.write().unwrap() = Some(next_ref);
         }
         // end of limiter

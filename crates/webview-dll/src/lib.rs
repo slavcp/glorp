@@ -1,3 +1,4 @@
+use glorp_common::{debug_print, find_child_window_by_class};
 use std::{
     ffi::c_void,
     mem::{self, transmute},
@@ -46,22 +47,6 @@ static SPACE_UP: INPUT = INPUT {
         },
     },
 };
-
-#[macro_export]
-macro_rules! debug_print {
-    ($($arg:tt)*) => {
-        if cfg!(feature = "verbose-logs") {
-            let msg = format!($($arg)*);
-            let wide: Vec<u16> = msg.encode_utf16().chain(Some(0)).collect();
-            #[allow(unused_unsafe)]
-            unsafe {
-                ::windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(
-                    ::windows::core::PCWSTR(wide.as_ptr()),
-                );
-            }
-        }
-    };
-}
 
 static SCROLL_SENDER: LazyLock<Sender<()>> = LazyLock::new(|| {
     let (tx, rx) = channel();
@@ -158,8 +143,8 @@ fn spawn_injected_audio_window() {
 impl ChromeWindows {
     fn get(parent: HWND) -> Self {
         let windows = ChromeWindows {
-            chrome_window: Self::find_child_window_by_class(parent, "Chrome_WidgetWin_1"),
-            chrome_renderwidget: Self::find_child_window_by_class(parent, "Chrome_RenderWidgetHostHWND"),
+            chrome_window: find_child_window_by_class(parent, "Chrome_WidgetWin_1"),
+            chrome_renderwidget: find_child_window_by_class(parent, "Chrome_RenderWidgetHostHWND"),
         };
         debug_print!(
             "webview: child windows parent={:?} chrome={:?} render_widget={:?}",
@@ -189,18 +174,6 @@ impl ChromeWindows {
             PREV_WNDPROC_2 = transmute::<isize, Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>>(original_proc_2);
             let _previous = SetWindowLongPtrW(self.chrome_renderwidget, GWLP_WNDPROC, wnd_proc_widget as *const () as isize);
             debug_print!("webview: installed render widget wndproc, previous={_previous:#x}");
-        }
-    }
-
-    fn find_child_window_by_class(parent: HWND, class_name: &str) -> HWND {
-        unsafe {
-            let mut data = (HWND::default(), class_name);
-
-            if let BOOL(1) = EnumChildWindows(Some(parent), Some(find_child_window), LPARAM(&mut data as *mut (HWND, &str) as _)) {
-                debug_print!("webview: EnumChildWindows failed parent={:?} class={class_name}", parent);
-            }
-
-            data.0
         }
     }
 }
@@ -308,41 +281,6 @@ fn attach() {
                 }
             }
         });
-    }
-}
-
-extern "system" fn find_child_window(handle: HWND, lparam: LPARAM) -> BOOL {
-    unsafe {
-        let data = lparam.0 as *mut (HWND, &str);
-        let target_class = (*data).1;
-
-        let mut class_name: [u16; 256] = [0; 256];
-        GetClassNameW(handle, &mut class_name);
-
-        // let window_class = String::from_utf16_lossy(&class_name);
-
-        // if window_class.contains(target_class) {
-        //     (*data).0 = handle;
-        //     return BOOL(0);
-        // }
-
-        // no heap alloc for this. cuts a bit of memory
-        // even if there isnt much to begin with on glorps executable lol
-        let len = class_name.iter().position(|&c| c == 0).unwrap_or(256);
-        let class_slice = &class_name[..len];
-        let mut target_wide = [0u16; 64];
-        let mut target_len = 0;
-        for c in target_class.encode_utf16() {
-            target_wide[target_len] = c;
-            target_len += 1;
-        }
-        let target_slice = &target_wide[..target_len];
-        if class_slice.windows(target_len).any(|w| w == target_slice) {
-            (*data).0 = handle;
-            return BOOL(0);
-        }
-
-        BOOL(1)
     }
 }
 

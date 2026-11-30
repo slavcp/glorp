@@ -1,4 +1,5 @@
 #![cfg_attr(feature = "packaged", windows_subsystem = "windows")]
+use glorp_common::SharedTimingState;
 use std::{
     env, sync,
     sync::{LazyLock, Mutex, atomic::Ordering},
@@ -92,13 +93,15 @@ fn main() {
         if msg.message == WM_TIMER {
             let ptr = app::SHARED_STATS_PTR.load(Ordering::SeqCst);
             if ptr != 0 {
-                let shared = unsafe { &*(ptr as *const app::SharedStats) };
-                let current = (shared.fps, shared.frame_ns);
+                let shared = unsafe { &*(ptr as *const SharedTimingState) };
+                let fps = shared.fps.load(Ordering::Relaxed);
+                let frame_ns = shared.frame_ns.load(Ordering::Relaxed);
+                let current = (fps, frame_ns);
 
-                if shared.fps > 0 && last_render_stats != Some(current) {
+                if fps > 0 && last_render_stats != Some(current) {
                     last_render_stats = Some(current);
 
-                    let payload = format!("{{\"fpsInfo\":{}}}", shared.fps);
+                    let payload = format!("{{\"fpsInfo\":{}}}", fps);
                     let payload_str = utils::create_utf_string(payload);
 
                     unsafe {

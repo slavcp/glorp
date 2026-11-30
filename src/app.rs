@@ -1,6 +1,7 @@
 use crate::utils::config;
 use crate::{constants, handlers, modules, utils, window};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
+use glorp_common::{FRAME_TIMING_NAME, SharedTimingState};
 use std::{
     env, fs, io, path, result,
     sync::{
@@ -36,13 +37,6 @@ pub fn init_fs() -> result::Result<(), io::Error> {
     Ok(())
 }
 
-#[repr(C)]
-pub(crate) struct SharedStats {
-    pub(crate) frame_ns: u64,
-    pub(crate) fps: u64,
-    pub(crate) target_fps: u64,
-}
-
 pub(crate) static SHARED_STATS_PTR: AtomicU64 = AtomicU64::new(0);
 
 pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Window {
@@ -52,11 +46,19 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Wind
 
     let fps_limit = config("renderFpsLimit", 0);
     unsafe {
-        if let Ok(mapping) = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, 24, w!("GlorpFrameTiming")) {
-            let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 24);
+        if let Ok(mapping) = CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            None,
+            PAGE_READWRITE,
+            0,
+            size_of::<SharedTimingState>() as u32,
+            FRAME_TIMING_NAME,
+        ) {
+            let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<SharedTimingState>());
             if !view.Value.is_null() {
-                std::ptr::write_bytes(view.Value as *mut u8, 0, 24);
-                (*(view.Value as *mut SharedStats)).target_fps = fps_limit;
+                std::ptr::write_bytes(view.Value as *mut u8, 0, size_of::<SharedTimingState>());
+                let shared = &*(view.Value as *const SharedTimingState);
+                shared.target_fps.store(fps_limit, Ordering::Relaxed);
                 SHARED_STATS_PTR.store(view.Value as u64, Ordering::SeqCst);
             }
         }

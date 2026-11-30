@@ -28,35 +28,41 @@ packaged = []
 auto-update = ["packaged"]
 editor-ignore = []
 verbose-logs = [
-    "obs-glorp-capture/verbose-logs",
-    "render-dll/verbose-logs",
-    "webview-dll/verbose-logs",
+	"obs-glorp-capture/verbose-logs",
+	"render-dll/verbose-logs",
+	"webview-dll/verbose-logs",
 ]
 
 [dependencies]
 windows = { version = "0.62.2", features = [
-       "Win32_UI_WindowsAndMessaging",
-       "Win32_UI_Input_KeyboardAndMouse",
-       "Win32_UI_Shell",
-       "Win32_System_Com",
-       "Win32_System_Com_StructuredStorage",
-       "Win32_System_DataExchange",
-       "Win32_System_Diagnostics_Debug",
-       "Win32_System_Diagnostics_ToolHelp",
-       "Win32_System_LibraryLoader",
-       "Win32_System_ProcessStatus",
-       "Win32_System_Threading",
-       "Win32_System_SystemServices",
-       "Win32_System_Memory",
-       "Win32_Foundation",
-       "Win32_Graphics_Gdi",
-       "Win32_Storage_FileSystem",
-       "Win32_Security_Authorization",
+	"Win32_UI_WindowsAndMessaging",
+	"Win32_UI_Input_KeyboardAndMouse",
+	"Win32_UI_Shell",
+	"Win32_System_Com",
+	"Win32_System_Com_StructuredStorage",
+	"Win32_System_DataExchange",
+	"Win32_System_Diagnostics_Debug",
+	"Win32_System_Diagnostics_ToolHelp",
+	"Win32_System_LibraryLoader",
+	"Win32_System_ProcessStatus",
+	"Win32_System_Threading",
+	"Win32_System_SystemServices",
+	"Win32_System_Memory",
+	"Win32_Foundation",
+	"Win32_Graphics_Gdi",
+	"Win32_Storage_FileSystem",
+	"Win32_Security_Authorization",
 ] }
+glorp-common = { path = "crates/glorp-common" }
 webview2-com = { version = "0.39.1", default-features = false }
 ureq = { version = "3.3.*", features = ["rustls"], default-features = false }
 serde = { version = "1.0.*", features = ["derive"], default-features = false }
-regex = { version = "1.13.*", features = ["std", "perf", "perf-dfa-full", "unicode-perl"], default-features = false }
+regex = { version = "1.13.*", features = [
+	"std",
+	"perf",
+	"perf-dfa-full",
+	"unicode-perl",
+], default-features = false }
 semver = "1.0.*"
 serde_json = "1.0.*"
 discord-rich-presence = "1.1.*"
@@ -69,4 +75,9 @@ webview-dll = { path = "crates/webview-dll", optional = true }
 [build-dependencies]
 embed-resource = "3.0.*"
 toml = "1.1.*"
-regex = { version = "1.13.*", features = ["std", "perf", "perf-dfa-full", "unicode-perl"], default-features = false }
+regex = { version = "1.13.*", features = [
+	"std",
+	"perf",
+	"perf-dfa-full",
+	"unicode-perl",
+], default-features = false }

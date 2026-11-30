@@ -11,6 +11,7 @@
 mod capture;
 mod obsabi;
 
+pub use glorp_common::debug_print;
 use obsabi::{OBS, ObsApi, gs_effect_t, gs_texture_t, obs_data_t, obs_source_info, obs_source_t};
 use std::{
     ffi::{c_char, c_void},
@@ -33,21 +34,6 @@ const STALL_RETRY: Duration = Duration::from_secs(1);
 /// NOT from `obs_module_load`, where the main thread has no gs context yet.
 static BACKEND_OK: AtomicI8 = AtomicI8::new(-1);
 
-#[macro_export]
-macro_rules! debug_print {
-    ($($arg:tt)*) => {
-        if cfg!(feature = "verbose-logs") {
-            let msg = format!($($arg)*);
-            let wide: Vec<u16> = msg.encode_utf16().chain(Some(0)).collect();
-            #[allow(unused_unsafe)]
-            unsafe {
-                ::windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(
-                    ::windows::core::PCWSTR(wide.as_ptr()),
-                );
-            }
-        }
-    };
-}
 fn backend_supported(api: &ObsApi) -> bool {
     match BACKEND_OK.load(Ordering::Relaxed) {
         1 => return true,
@@ -125,7 +111,7 @@ impl GlorpSource {
             let Ok(dev1) = dev.cast::<ID3D11Device1>() else { return };
 
             let name = format!("GlorpCaptureTex_{}", sess.pid);
-            let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            let name_w = glorp_common::wide_str(&name);
             let opened = dev1.OpenSharedResourceByName::<_, ID3D11Texture2D>(PCWSTR(name_w.as_ptr()), GENERIC_ALL.0);
             drop(dev1); // release our QI reference
 
@@ -197,7 +183,7 @@ unsafe extern "C" fn video_tick(data: *mut c_void, _seconds: f32) {
     }
 
     let sess = s.session.as_ref().unwrap();
-    let frame_counter = unsafe { (*sess.info).frame_counter };
+    let frame_counter = unsafe { (*sess.info).frame_counter.load(Ordering::Acquire) };
 
     // Producer stalled (no new frame)?
     if frame_counter == s.last_counter {
@@ -226,8 +212,9 @@ unsafe extern "C" fn video_render(data: *mut c_void, effect: *mut gs_effect_t) {
     // Open (or resize/reopen) the shared texture here, on the render thread, where a gs context
     // is guaranteed active.
     if let Some(sess) = s.session.as_ref() {
-        let w = unsafe { (*sess.info).width };
-        let h = unsafe { (*sess.info).height };
+        let info = unsafe { &*sess.info };
+        let w = info.width.load(Ordering::Acquire);
+        let h = info.height.load(Ordering::Acquire);
         if w != 0 && h != 0 && (s.gs_tex.is_null() || s.width != w || s.height != h) {
             s.open_texture(w, h);
         }
