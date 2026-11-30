@@ -8,11 +8,11 @@
 		"package": "pnpm run build:auto-update && wix build ./resources/installer_script.wxs -ext WixToolset.Util.wixext -o target/glorp-setup-x86_64.msi"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.5.7",
-		"esbuild": "^0.28.1"
+		"@biomejs/biome": "^2.6.9",
+		"esbuild": "^0.28.2"
 	},
 	"dependencies": {
-		"marked": "^18.0.9"
+		"marked": "^18.3.0"
 	},
-	"packageManager": "pnpm@11.20.0"
+	"packageManager": "pnpm@12.23.0"
 }
