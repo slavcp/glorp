@@ -1,6 +1,7 @@
 use crate::utils;
+use anyhow::Context;
 use glorp_common::debug_print;
-use std::{fs, path::PathBuf};
+use std::{fs, io, path::PathBuf};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use windows::{
     Win32::{UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_SHOWNORMAL},
@@ -20,30 +21,32 @@ pub fn obs_plugin_paths() -> Vec<PathBuf> {
     paths
 }
 
-pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) {
-    let (ok, message) = match (|| -> std::io::Result<String> {
-        let paths = obs_plugin_paths();
-        let dest = paths
-            .first()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "OBS was not found in Program Files"))?;
+pub fn run_plugin_operation(install: bool) -> anyhow::Result<String> {
+    let paths = obs_plugin_paths();
+    let dest = paths.first().context("OBS was not found in Program Files")?;
 
-        if install {
-            let source = std::env::current_exe()?.parent().unwrap().join("resources").join("obs-glorp-capture.dll");
-
-            if !source.exists() {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "bundled OBS plugin is missing"));
-            }
-            fs::copy(source, dest)?;
-            Ok(format!("OBS plugin installed to {}", dest.display()))
-        } else if let Some(path) = paths.iter().find(|p| p.exists()) {
-            fs::remove_file(path)?;
-            Ok("OBS plugin removed".to_string())
-        } else {
-            Ok("OBS plugin was not installed".to_string())
+    if install {
+        let source = utils::resources_dir()?.join("obs-glorp-capture.dll");
+        anyhow::ensure!(source.exists(), "bundled OBS plugin is missing");
+        fs::copy(source, dest).with_context(|| format!("failed to copy plugin to {}", dest.display()))?;
+        Ok(format!("OBS plugin installed to {}", dest.display()))
+    } else if paths.iter().any(|p| p.exists()) {
+        for path in paths.into_iter().filter(|p| p.exists()) {
+            fs::remove_file(&path).with_context(|| format!("failed to remove {}", path.display()))?;
         }
-    })() {
+        Ok("OBS plugin removed".to_string())
+    } else {
+        Ok("OBS plugin was not installed".to_string())
+    }
+}
+
+pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) {
+    let (ok, message) = match run_plugin_operation(install) {
         Ok(msg) => (true, msg),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+        Err(e)
+            if e.chain()
+                .any(|cause| cause.downcast_ref::<io::Error>().is_some_and(|io| io.kind() == io::ErrorKind::PermissionDenied)) =>
+        {
             let operation = if install { "--install-obs-plugin" } else { "--uninstall-obs-plugin" };
             let launched = std::env::current_exe().is_ok_and(|exe| unsafe {
                 let exe = utils::create_utf_string(exe.to_string_lossy());
@@ -54,10 +57,10 @@ pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) {
             if launched {
                 (true, "Windows administrator permission requested for the OBS plugin operation".to_string())
             } else {
-                (false, format!("OBS plugin operation failed: {e}"))
+                (false, format!("OBS plugin operation failed: {e:#}"))
             }
         }
-        Err(e) => (false, format!("OBS plugin operation failed: {e}")),
+        Err(e) => (false, format!("OBS plugin operation failed: {e:#}")),
     };
 
     if !ok || message.starts_with("Windows administrator") {
@@ -74,24 +77,9 @@ pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) {
     }
 }
 
-pub fn run_plugin_operation(install: bool) -> std::io::Result<()> {
-    let paths = obs_plugin_paths();
-    let dest = paths
-        .first()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "OBS was not found in Program Files"))?;
-
-    if install {
-        let source = std::env::current_exe()?.parent().unwrap().join("resources").join("obs-glorp-capture.dll");
-        fs::copy(source, dest).map(drop)
-    } else {
-        paths.into_iter().filter(|p| p.exists()).try_for_each(fs::remove_file)
-    }
-}
-
 pub fn handle_cli_flags() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    let install = args.iter().any(|arg| arg == "--install-obs-plugin");
-    let uninstall = args.iter().any(|arg| arg == "--uninstall-obs-plugin");
+    let install = std::env::args().any(|arg| arg == "--install-obs-plugin");
+    let uninstall = std::env::args().any(|arg| arg == "--uninstall-obs-plugin");
 
     if install || uninstall {
         if let Err(_error) = run_plugin_operation(install) {

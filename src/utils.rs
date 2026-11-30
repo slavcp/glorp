@@ -1,9 +1,10 @@
 #![allow(non_snake_case)]
 use crate::CONFIG;
+use anyhow::Context;
 pub use glorp_common::{find_child_window_by_class, wide_str as create_utf_string};
 use std::{
-    convert, env, fs, io,
-    path::{self, *},
+    convert, env, fs,
+    path::{Path, PathBuf},
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::{
@@ -72,8 +73,22 @@ pub fn HIWORD(l: usize) -> usize {
     (l >> 16) & 0xffff
 }
 
-pub fn settings_dir() -> path::PathBuf {
-    path::PathBuf::from(env::var("USERPROFILE").unwrap()).join("Documents").join("glorp")
+pub fn settings_dir() -> anyhow::Result<PathBuf> {
+    let profile = env::var("USERPROFILE").context("USERPROFILE environment variable is not set")?;
+    Ok(PathBuf::from(profile).join("Documents").join("glorp"))
+}
+
+pub fn exe_dir() -> anyhow::Result<PathBuf> {
+    let exe = env::current_exe().context("failed to determine current executable path")?;
+    exe.parent().map(Path::to_path_buf).context("executable path has no parent directory")
+}
+
+pub fn resources_dir() -> anyhow::Result<PathBuf> {
+    Ok(exe_dir()?.join("resources"))
+}
+
+pub fn webview2_dir() -> anyhow::Result<PathBuf> {
+    Ok(exe_dir()?.join("WebView2"))
 }
 
 pub fn config<T: serde::de::DeserializeOwned>(setting: &str, default: T) -> T {
@@ -114,11 +129,10 @@ pub fn set_cpu_throttling(webview: &ICoreWebView2, value: f32) {
     }
 }
 
-pub fn atomic_write(path: &impl AsRef<Path>, data: &impl convert::AsRef<[u8]>) -> io::Result<()> {
+pub fn atomic_write(path: &impl AsRef<Path>, data: &impl convert::AsRef<[u8]>) -> anyhow::Result<()> {
     let path = path.as_ref();
     let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, data)?;
-
-    fs::rename(tmp_path, path)?;
+    fs::write(&tmp_path, data).with_context(|| format!("failed to write temporary file {}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path).with_context(|| format!("failed to rename {} to {}", tmp_path.display(), path.display()))?;
     Ok(())
 }

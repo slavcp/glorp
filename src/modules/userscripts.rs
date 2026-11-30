@@ -1,11 +1,12 @@
+use crate::utils;
+use anyhow::Context;
 use regex::Regex;
-use std::{env, fs, io::Read, sync::LazyLock};
+use std::{fs, sync::LazyLock};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::*;
-static METADATA_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)\A\s*\/\/ ==UserScript==.*?\/\/ ==\/UserScript=="#).unwrap());
-static IIFE_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)^\s*(?:['\"]use strict['\"];?\s*)?\(.*\)\s*\(\s*\)\s*;?\s*$"#).unwrap());
 
-use crate::utils;
+static METADATA_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)\A\s*\/\/ ==UserScript==.*?\/\/ ==\/UserScript=="#).unwrap());
+static IIFE_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)^\s*(?:['"]use strict['"];?\s*)?\(.*\)\s*\(\s*\)\s*;?\s*$"#).unwrap());
 
 // TODO: everything
 fn parse_metadata(content: &mut String) {
@@ -30,29 +31,25 @@ fn parse(mut content: String) -> String {
     format!("(function() {{\n{}\n}})();", content)
 }
 
-pub fn load(webview: &ICoreWebView2, social: bool) -> Result<()> {
-    let scripts_dir = if social {
-        env::var("USERPROFILE").unwrap() + "\\Documents\\glorp\\scripts\\social"
-    } else {
-        env::var("USERPROFILE").unwrap() + "\\Documents\\glorp\\scripts"
-    };
+pub fn load(webview: &ICoreWebView2, social: bool) -> anyhow::Result<()> {
+    let mut scripts_dir = utils::settings_dir()?.join("scripts");
+    if social {
+        scripts_dir.push("social");
+    }
 
-    if let Ok(entries) = fs::read_dir(scripts_dir) {
+    if let Ok(entries) = fs::read_dir(&scripts_dir) {
         for entry in entries.flatten() {
-            if !match entry.path().extension() {
-                Some(ext) => ext.eq_ignore_ascii_case("js"),
-                None => false,
-            } {
+            let path = entry.path();
+            if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("js")) {
                 continue;
             }
 
-            let mut file = fs::File::open(entry.path())?;
-            let mut content = String::new();
-            file.read_to_string(&mut content)?;
-
+            let content = fs::read_to_string(&path).with_context(|| format!("failed to read userscript {}", path.display()))?;
             let parsed = parse(content);
 
-            unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(parsed).as_ptr()), None)? }
+            unsafe {
+                webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(parsed).as_ptr()), None)?;
+            }
         }
     }
 

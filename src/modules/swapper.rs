@@ -1,54 +1,42 @@
-use std::{collections::HashMap, env, fs, path::PathBuf};
-use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use windows::{
-    Win32::{
-        Foundation::*,
-        System::Com::{StructuredStorage::*, *},
-    },
-    core::*,
-};
-
 use crate::utils;
+use anyhow::Context;
+use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use windows::core::*;
 
-fn recurse_swap(root_dir: PathBuf, swap_dir: PathBuf, window: &ICoreWebView2) -> Option<HashMap<String, IStream>> {
-    let mut swaps = HashMap::new();
-
-    for entry in fs::read_dir(&swap_dir).ok()? {
-        let entry = entry.ok()?;
+fn recurse_swap(root_dir: &Path, swap_dir: &Path, window: &ICoreWebView2, swaps: &mut HashMap<String, Arc<[u8]>>) -> anyhow::Result<()> {
+    for entry in fs::read_dir(swap_dir).with_context(|| format!("failed to read swapper dir {}", swap_dir.display()))? {
+        let entry = entry?;
         let path = entry.path();
-        let file_type = entry.file_type().ok()?;
+        let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            if let Some(sub_swaps) = recurse_swap(root_dir.clone(), path, window) {
-                swaps.extend(sub_swaps);
-            }
+            recurse_swap(root_dir, &path, window, swaps)?;
         } else if file_type.is_file() {
-            let relative_path = entry.path().strip_prefix(&root_dir).unwrap().to_str().unwrap().replace("\\", "/");
-            unsafe {
-                let url = (format!("*://krunker.io/{}*", relative_path), format!("*://*.krunker.io/{}*", relative_path));
+            let relative_path = path
+                .strip_prefix(root_dir)?
+                .to_str()
+                .context("non-UTF-8 path in swapper directory")?
+                .replace('\\', "/");
 
-                for url_part in [&url.0, &url.1] {
-                    if let Err(e) =
-                        window.AddWebResourceRequestedFilter(PCWSTR(utils::create_utf_string(url_part).as_ptr()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
-                    {
-                        eprintln!("Failed to add web resource requested filter: {}", e);
-                    }
+            for pattern in [format!("*://krunker.io/{relative_path}*"), format!("*://*.krunker.io/{relative_path}*")] {
+                unsafe {
+                    window
+                        .AddWebResourceRequestedFilter(PCWSTR(utils::create_utf_string(&pattern).as_ptr()), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                        .with_context(|| format!("failed to add filter {pattern}"))?;
                 }
             }
-            unsafe {
-                let file_content = fs::read(entry.path()).unwrap();
-                let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).unwrap();
-                stream.Write(file_content.as_ptr() as *const _, file_content.len() as u32, None).unwrap();
-                stream.Seek(0, STREAM_SEEK_SET, None).ok();
-                swaps.insert(relative_path, stream);
-            }
+
+            let file_content = fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+            swaps.insert(relative_path, Arc::from(file_content));
         }
     }
-    Some(swaps)
+    Ok(())
 }
 
-pub fn load(window: &ICoreWebView2) -> HashMap<String, IStream> {
-    let swap_dir = PathBuf::from(env::var("USERPROFILE").unwrap() + "\\Documents\\glorp\\swapper");
-    fs::create_dir_all(&swap_dir).unwrap_or_default();
-    let swaps = recurse_swap(swap_dir.clone(), swap_dir, window);
-    swaps.unwrap()
+pub fn load(window: &ICoreWebView2) -> anyhow::Result<HashMap<String, Arc<[u8]>>> {
+    let swap_dir = utils::settings_dir()?.join("swapper");
+    fs::create_dir_all(&swap_dir)?;
+    let mut swaps = HashMap::new();
+    recurse_swap(&swap_dir, &swap_dir, window, &mut swaps)?;
+    Ok(swaps)
 }

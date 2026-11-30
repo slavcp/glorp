@@ -1,13 +1,14 @@
 use crate::{modules, utils, utils::config, window};
+use anyhow::Context;
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use glorp_common::{SharedTimingState, debug_print};
 use std::{
-    process, result,
+    process,
     sync::{Arc, Mutex, atomic::Ordering},
 };
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
-    Win32::{Foundation::*, UI::WindowsAndMessaging::*},
+    Win32::{Foundation::*, UI::Shell::SHCreateMemStream, UI::WindowsAndMessaging::*},
     core::*,
 };
 
@@ -16,8 +17,10 @@ pub fn parse_web_message_value(value: &str) -> serde_json::Value {
         serde_json::Value::Bool(bool_val)
     } else if let Ok(int_val) = value.parse::<i64>() {
         serde_json::Value::Number(serde_json::Number::from(int_val))
-    } else if let Ok(float_val) = value.parse::<f64>() {
-        serde_json::Value::Number(serde_json::Number::from_f64((float_val * 100.0).round() / 100.0).unwrap())
+    } else if let Ok(float_val) = value.parse::<f64>()
+        && let Some(num) = serde_json::Number::from_f64((float_val * 100.0).round() / 100.0)
+    {
+        serde_json::Value::Number(num)
     } else {
         serde_json::Value::String(value.to_string())
     }
@@ -40,7 +43,13 @@ pub fn set_permission_requested_handler(webview: &ICoreWebView2, token: &mut i64
 pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWebView2Environment, token: &mut i64) {
     let env_clone = env.clone();
     let swaps = if config("swapper", true) {
-        modules::swapper::load(webview)
+        match modules::swapper::load(webview) {
+            Ok(swaps) => swaps,
+            Err(e) => {
+                eprintln!("failed to load swapper: {e:#}");
+                std::collections::HashMap::new()
+            }
+        }
     } else {
         std::collections::HashMap::new()
     };
@@ -66,8 +75,10 @@ pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWe
 
             let filename: &str = uri.split("krunker.io/").nth(1).and_then(|s| s.split('?').next()).unwrap_or("");
 
-            if let Some(stream) = swaps.get(filename) {
-                let response = unsafe { env_clone.CreateWebResourceResponse(stream, 200, w!("OK"), w!("Access-Control-Allow-Origin: *"))? };
+            if let Some(bytes) = swaps.get(filename)
+                && let Some(stream) = unsafe { SHCreateMemStream(Some(bytes.as_ref())) }
+            {
+                let response = unsafe { env_clone.CreateWebResourceResponse(&stream, 200, w!("OK"), w!("Access-Control-Allow-Origin: *"))? };
                 unsafe { args.SetResponse(Some(&response))? };
                 return Ok(());
             }
@@ -123,9 +134,16 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
 
         let deferral = unsafe { args.GetDeferral()? };
         unsafe {
-            args.SetHandled(true).unwrap();
+            args.SetHandled(true)?;
         }
-        let (hwnd, window_state) = window::create_window("Custom", true, window_state);
+        let (hwnd, window_state) = match window::create_window("Custom", true, window_state) {
+            Ok(res) => res,
+            Err(e) => {
+                eprintln!("failed to create popup window: {e:#}");
+                unsafe { deferral.Complete().ok() };
+                return Ok(());
+            }
+        };
         let mut uri = PWSTR::null();
         let _ = unsafe { args.Uri(&mut uri) };
         let uri = take_pwstr(uri);
@@ -134,20 +152,26 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
         let env_for_creation = env_clone.clone();
         let env_for_handler = utils::UnsafeSend::new(env_clone.clone());
         window::create_core_webview2_controller_async(hwnd, env_for_creation, window_state, move |controller| {
-            let controller = controller.unwrap();
-            let webview = unsafe { controller.CoreWebView2().unwrap() };
-            if uri.contains("krunker.io/social.html")
-                && config("userscripts", false)
-                && let Err(e) = modules::userscripts::load(&webview, true)
-            {
-                println!("can't load userscripts on social window {}", e);
-            }
+            let res: anyhow::Result<()> = (|| {
+                let controller = controller?;
+                let webview = unsafe { controller.CoreWebView2()? };
+                if uri.contains("krunker.io/social.html")
+                    && config("userscripts", false)
+                    && let Err(e) = modules::userscripts::load(&webview, true)
+                {
+                    eprintln!("can't load userscripts on social window: {e:#}");
+                }
 
-            unsafe {
-                args.take().SetNewWindow(&webview).unwrap();
-            }
-            set_handlers(&webview, &env_for_handler);
+                unsafe {
+                    args.take().SetNewWindow(&webview)?;
+                }
+                set_handlers(&webview, &env_for_handler);
+                Ok(())
+            })();
 
+            if let Err(e) = res {
+                eprintln!("failed to initialize popup webview: {e:#}");
+            }
             unsafe {
                 deferral.take().Complete().ok();
             }
@@ -175,7 +199,7 @@ pub fn set_handlers<T: utils::EnvironmentRef>(webview: &ICoreWebView2, env_wrapp
     set_new_window_requested_handler(webview, env, &mut token);
 }
 
-pub fn send_info(webview: &ICoreWebView2) {
+pub fn send_info(webview: &ICoreWebView2) -> anyhow::Result<()> {
     let version = env!("CARGO_PKG_VERSION");
     let mut info_map = serde_json::Map::new();
     info_map.insert("settings".to_string(), serde_json::json!(&*crate::CONFIG.lock().unwrap()));
@@ -187,22 +211,27 @@ pub fn send_info(webview: &ICoreWebView2) {
     }
     drop(launch_args);
 
-    let info_json = serde_json::to_string_pretty(&info_map).unwrap();
-
+    let info_json = serde_json::to_string_pretty(&info_map)?;
     let info_str = utils::create_utf_string(info_json);
     unsafe {
-        webview.PostWebMessageAsJson(PCWSTR(info_str.as_ptr())).ok();
+        webview.PostWebMessageAsJson(PCWSTR(info_str.as_ptr()))?;
     }
+    Ok(())
 }
 
-pub fn open_documents_subpath(target: &str) {
+pub fn open_documents_subpath(target: &str) -> anyhow::Result<()> {
+    let settings_dir = utils::settings_dir()?;
     let path_to_open = match target {
-        "blocklist" => utils::settings_dir().join("user_blocklist.json"),
-        "swapper" => utils::settings_dir().join("swapper"),
-        "userscripts" => utils::settings_dir().join("scripts"),
-        _ => return,
+        "blocklist" => settings_dir.join("user_blocklist.json"),
+        "swapper" => settings_dir.join("swapper"),
+        "userscripts" => settings_dir.join("scripts"),
+        _ => return Ok(()),
     };
-    process::Command::new("explorer.exe").arg(path_to_open).spawn().ok();
+    process::Command::new("explorer.exe")
+        .arg(path_to_open)
+        .spawn()
+        .context("failed to launch explorer.exe")?;
+    Ok(())
 }
 
 pub fn handle_web_message(
@@ -210,7 +239,7 @@ pub fn handle_web_message(
     main_window: &window::Window,
     discord_client: &Arc<Mutex<Option<DiscordIpcClient>>>,
     message_string: &str,
-) -> result::Result<(), windows::core::Error> {
+) -> anyhow::Result<()> {
     let parts: Vec<&str> = message_string.split(", ").map(|s| s.trim()).collect();
     debug_print!("web message: {message_string}");
 
@@ -237,7 +266,7 @@ pub fn handle_web_message(
             }
         }
         ["get-info"] => {
-            send_info(webview);
+            send_info(webview)?;
         }
         ["drag", value] => {
             const ENABLED: usize = 2;
@@ -266,7 +295,7 @@ pub fn handle_web_message(
             }
         }
         ["open", target] => {
-            open_documents_subpath(target);
+            open_documents_subpath(target)?;
         }
         ["rpc-update", part1, part2] => {
             let state = format!("{} on {}", part1, part2);
@@ -282,20 +311,11 @@ pub fn handle_web_message(
             const DISABLED: usize = 3;
             let value = value.parse::<bool>().unwrap_or(false);
             unsafe {
-                PostMessageW(
-                    Some(utils::find_child_window_by_class(
-                        FindWindowW(w!("krunker_webview"), PCWSTR::null()).unwrap(),
-                        "Chrome_RenderWidgetHostHWND",
-                    )),
-                    WM_USER,
-                    WPARAM(if value { ENABLED } else { DISABLED }),
-                    LPARAM(0),
-                )
-                .ok();
+                PostMessageW(main_window.widget_wnd, WM_USER, WPARAM(if value { ENABLED } else { DISABLED }), LPARAM(0)).ok();
             }
         }
         ["ping"] => {
-            modules::ping::ping(webview);
+            modules::ping::ping(main_window.hwnd);
         }
         _ => {}
     }

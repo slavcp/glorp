@@ -24,27 +24,36 @@ pub mod modules {
 }
 
 static LAUNCH_ARGS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(env::args().skip(1).collect()));
-static CONFIG: LazyLock<Mutex<config::Config>> = LazyLock::new(|| Mutex::new(config::Config::load()));
+static CONFIG: LazyLock<Mutex<config::Config>> = LazyLock::new(|| {
+    Mutex::new(config::Config::load().unwrap_or_else(|e| {
+        eprintln!("failed to load config, using defaults: {e:#}");
+        config::Config::defaults()
+    }))
+});
 static JS_VERSION: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new("0.0.0".to_string()));
 static SCRIPT_ID: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
-fn main() {
+fn run() -> anyhow::Result<()> {
     if modules::obs::handle_cli_flags() {
-        return;
+        return Ok(());
     }
 
     modules::lifecycle::register_instance();
     #[cfg(feature = "packaged")]
     {
-        modules::lifecycle::set_panic_hook().ok();
-        modules::lifecycle::installer_cleanup().ok();
+        if let Err(e) = modules::lifecycle::set_panic_hook() {
+            eprintln!("failed to set panic hook: {e:#}");
+        }
+        if let Err(e) = modules::lifecycle::installer_cleanup() {
+            eprintln!("failed to clean up installer files: {e:#}");
+        }
     }
 
     if let Err(e) = app::init_fs() {
-        eprintln!("failed to set all the files in place {}", e);
+        eprintln!("failed to set all the files in place: {e:#}");
     }
 
-    let window = app::create_main_window(None);
+    let window = app::create_main_window(None)?;
     let (_tx, rx) = sync::mpsc::channel::<String>();
     #[cfg(feature = "auto-update")]
     {
@@ -53,12 +62,18 @@ fn main() {
         let main_thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         if config("checkUpdates", true) {
             std::thread::spawn(move || {
-                modules::lifecycle::check_major_update();
-                if let Some(new_js) = modules::lifecycle::check_minor_update() {
-                    _tx.send(new_js).ok();
-                    unsafe {
-                        PostThreadMessageW(main_thread_id, constants::WM_MINOR_UPDATE_READY, WPARAM(0), LPARAM(0)).unwrap();
+                if let Err(e) = modules::lifecycle::check_major_update() {
+                    eprintln!("major update check failed: {e:#}");
+                }
+                match modules::lifecycle::check_minor_update() {
+                    Ok(Some(new_js)) => {
+                        _tx.send(new_js).ok();
+                        unsafe {
+                            PostThreadMessageW(main_thread_id, constants::WM_MINOR_UPDATE_READY, WPARAM(0), LPARAM(0)).ok();
+                        }
                     }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("minor update check failed: {e:#}"),
                 }
             });
         }
@@ -116,5 +131,14 @@ fn main() {
         }
     }
 
-    CONFIG.lock().unwrap().save();
+    if let Err(e) = CONFIG.lock().unwrap().save() {
+        eprintln!("failed to save config: {e:#}");
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("application error: {e:#}");
+    }
 }

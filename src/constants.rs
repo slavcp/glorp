@@ -6,6 +6,7 @@ pub const JS_VERSION_URL: &str = "https://raw.githubusercontent.com/slavcp/glorp
 pub const JS_BUNDLE_URL: &str = "https://raw.githubusercontent.com/slavcp/glorp/master/target/bundle.js";
 pub const INSTANCE_MUTEX: &str = "Global\\7e0f405e-fe65-493a-acf0-9719b85697cd";
 pub const WM_MINOR_UPDATE_READY: u32 = WM_USER + 5;
+pub const WM_PING_RESULT: u32 = WM_USER + 6;
 
 pub const DEFAULT_BLOCKLIST: &str = r#"[
 	"*://*.pollfish.com/*",

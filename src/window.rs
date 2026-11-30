@@ -1,4 +1,5 @@
 use crate::{app::create_main_window, utils};
+use anyhow::Context;
 use std::{
     env,
     ffi::c_void,
@@ -54,15 +55,10 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new_core(start_mode: &str, args: String, env: Option<ICoreWebView2Environment>, state: Option<WindowState>) -> Self {
-        let (hwnd, state) = create_window(start_mode, false, state);
-        let (controller, env, webview) = create_webview2(hwnd, args, env);
-        let widget_wnd = unsafe {
-            Some(utils::find_child_window_by_class(
-                FindWindowW(w!("krunker_webview"), PCWSTR::null()).unwrap(),
-                "Chrome_RenderWidgetHostHWND",
-            ))
-        };
+    pub fn new_core(start_mode: &str, args: String, env: Option<ICoreWebView2Environment>, state: Option<WindowState>) -> anyhow::Result<Self> {
+        let (hwnd, state) = create_window(start_mode, false, state)?;
+        let (controller, env, webview) = create_webview2(hwnd, args, env)?;
+        let widget_wnd = Some(utils::find_child_window_by_class(hwnd, "Chrome_RenderWidgetHostHWND"));
         let window = Window {
             hwnd,
             env,
@@ -84,8 +80,9 @@ impl Window {
             SetWindowLongPtrW(window.hwnd, GWLP_USERDATA, Box::into_raw(window_clone) as isize);
         }
 
-        window
+        Ok(window)
     }
+
     pub fn toggle_fullscreen(&mut self) {
         unsafe {
             if self.state.fullscreen {
@@ -131,6 +128,7 @@ impl Window {
             self.state.fullscreen = !self.state.fullscreen;
         }
     }
+
     pub fn handle_accelerator_key(&mut self, key: u16) {
         match VIRTUAL_KEY(key) {
             VK_F4 | VK_F6 => {
@@ -174,12 +172,12 @@ impl Window {
     }
 }
 
-pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<WindowState>) -> (HWND, WindowState) {
+pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<WindowState>) -> anyhow::Result<(HWND, WindowState)> {
     unsafe {
-        let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
         let icon = match LoadIconW(Some(hinstance), w!("icon")) {
             Ok(icon) => icon,
-            Err(_) => LoadIconW(None, IDI_APPLICATION).unwrap(),
+            Err(_) => LoadIconW(None, IDI_APPLICATION)?,
         };
         let class_name = if is_subwindow {
             w!("krunker_webview_subwindow")
@@ -221,7 +219,7 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
         }
 
         let mut state: WindowState = {
-            //fallback
+            // fallback
             let mut creation_state = WindowState {
                 fullscreen: true,
                 position: Position {
@@ -278,7 +276,6 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
             let h = rect.bottom - rect.top;
 
             let clamped_x = rect.left.clamp(monitor.rcWork.left, monitor.rcWork.left.max(monitor.rcWork.right - w));
-
             let clamped_y = rect.top.clamp(monitor.rcWork.top, monitor.rcWork.top.max(monitor.rcWork.bottom - h));
 
             (clamped_x, clamped_y, w, h)
@@ -297,14 +294,13 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
             None,
             Some(hinstance),
             Some((is_subwindow as isize) as *mut c_void),
-        )
-        .unwrap();
+        )?;
 
         if state.fullscreen {
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_VISIBLE.0) as _);
         }
 
-        (hwnd, state)
+        Ok((hwnd, state))
     }
 }
 
@@ -313,10 +309,14 @@ where
     F: FnOnce(std::result::Result<ICoreWebView2Controller, Error>) + Send + 'static,
 {
     let env_ = env.clone();
-    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |_, controller| {
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |error, controller| {
+        if let Err(err) = error {
+            callback(Err(err.into()));
+            return Ok(());
+        }
         if let Some(controller) = controller {
             unsafe {
-                let webview = controller.CoreWebView2().unwrap();
+                let webview = controller.CoreWebView2()?;
                 let mut rect = RECT::default();
                 GetClientRect(hwnd, &mut rect).ok();
                 controller.SetBounds(rect).ok();
@@ -331,6 +331,8 @@ where
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(window) as isize);
             }
             callback(Ok(controller));
+        } else {
+            callback(Err(Error::WindowsError(E_POINTER.into())));
         }
         Ok(())
     }));
@@ -346,7 +348,7 @@ pub fn create_webview2(
     hwnd: HWND,
     args: String,
     provided_env: Option<ICoreWebView2Environment>,
-) -> (ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2) {
+) -> anyhow::Result<(ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2)> {
     unsafe {
         let options: CoreWebView2EnvironmentOptions = CoreWebView2EnvironmentOptions::default();
         options.set_exclusive_user_data_folder_access(false);
@@ -358,13 +360,13 @@ pub fn create_webview2(
             provided_env
         } else {
             let (etx, erx) = sync::mpsc::channel();
-            let mut current_dir = env::current_exe().unwrap();
-            current_dir.pop();
-            let result = CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
+            let webview2_dir = utils::webview2_dir()?;
+            let settings_dir = utils::settings_dir()?;
+            CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
                 Box::new(move |environment_created_handler| {
                     CreateCoreWebView2EnvironmentWithOptions(
-                        PCWSTR(utils::create_utf_string(current_dir.to_string_lossy() + "\\\\WebView2").as_ptr()),
-                        PCWSTR(utils::create_utf_string(env::var("USERPROFILE").unwrap() + "\\\\Documents\\\\glorp").as_ptr()),
+                        PCWSTR(utils::create_utf_string(webview2_dir.to_string_lossy()).as_ptr()),
+                        PCWSTR(utils::create_utf_string(settings_dir.to_string_lossy()).as_ptr()),
                         &ICoreWebView2EnvironmentOptions::from(options),
                         &environment_created_handler,
                     )
@@ -372,17 +374,14 @@ pub fn create_webview2(
                 }),
                 Box::new(move |error_code, env| {
                     error_code?;
-                    let env = env.ok_or_else(|| Error::from(E_POINTER)).unwrap();
-                    etx.send(env).expect("error sending env");
+                    let env = env.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+                    etx.send(env).ok();
                     Ok(())
                 }),
-            );
+            )
+            .context("cannot create webview2 environment")?;
 
-            if result.is_err() {
-                panic!("cannot create webview2 env, {:?}", result)
-            };
-
-            erx.recv().unwrap()
+            erx.recv().context("webview2 environment channel closed")?
         };
 
         let env_ = env.clone();
@@ -398,43 +397,38 @@ pub fn create_webview2(
                     GetClientRect(hwnd, &mut rect).ok();
                     controller.SetBounds(rect).ok();
 
-                    tx.send(controller).unwrap();
+                    tx.send(controller).ok();
                     Ok(())
                 }),
             )
             .unwrap_or_else(|e| {
                 eprintln!("crash {}", e);
                 utils::kill("msedgewebview2.exe");
-                let args: Vec<String> = env::args().collect();
-                let arg_present = args.iter().any(|arg| arg == "crash");
+                let arg_present = env::args().any(|arg| arg == "crash");
 
-                if !arg_present {
-                    let current_exe = env::current_exe().unwrap();
-                    let mut command = process::Command::new(&current_exe);
-                    command.arg("crash");
-                    command.spawn().ok();
+                if !arg_present && let Ok(current_exe) = env::current_exe() {
+                    process::Command::new(current_exe).arg("crash").spawn().ok();
                 }
 
                 process::exit(0);
             });
-            rx.recv().unwrap()
+            rx.recv().context("webview2 controller channel closed")?
         };
-        let webview2 = controller.CoreWebView2().unwrap();
+        let webview2 = controller.CoreWebView2()?;
 
-        set_wv_settings(&webview2, &controller);
+        set_wv_settings(&webview2, &controller)?;
 
-        // subclass_widgetwin(hwnd);
-        (controller, env_, webview2)
+        Ok((controller, env_, webview2))
     }
 }
 
-pub fn set_wv_settings(webview: &ICoreWebView2, controller: &ICoreWebView2Controller) {
+pub fn set_wv_settings(webview: &ICoreWebView2, controller: &ICoreWebView2Controller) -> anyhow::Result<()> {
     unsafe {
-        let controller = controller.cast::<ICoreWebView2Controller4>().unwrap();
+        let controller = controller.cast::<ICoreWebView2Controller4>()?;
 
         controller.SetAllowExternalDrop(false).ok();
         controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 }).ok();
-        let webview2_settings = webview.Settings().unwrap().cast::<ICoreWebView2Settings9>().unwrap();
+        let webview2_settings = webview.Settings()?.cast::<ICoreWebView2Settings9>()?;
 
         let _ = webview2_settings.SetIsReputationCheckingRequired(false);
         let _ = webview2_settings.SetIsSwipeNavigationEnabled(false);
@@ -446,6 +440,7 @@ pub fn set_wv_settings(webview: &ICoreWebView2, controller: &ICoreWebView2Contro
         let _ = webview2_settings.SetIsZoomControlEnabled(false);
         let _ = webview2_settings.SetUserAgent(w!("Electron"));
     }
+    Ok(())
 }
 
 unsafe extern "system" fn wnd_proc_setup(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -492,7 +487,10 @@ unsafe extern "system" fn wnd_proc_main(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                     )
                     .ok();
             }
-
+            crate::constants::WM_PING_RESULT => {
+                let payload = format!("{{\"pingInfo\":{}}}", wparam.0);
+                window.webview.PostWebMessageAsJson(PCWSTR(utils::create_utf_string(payload).as_ptr())).ok();
+            }
             WM_DESTROY => {
                 window.controller.Close().ok();
 
@@ -576,15 +574,17 @@ unsafe extern "system" fn wnd_proc_subwindow(hwnd: HWND, msg: u32, wparam: WPARA
                 if WINDOW_COUNT.load(Ordering::SeqCst) != 1 {
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
-                let window = create_main_window(Some(window.env.clone()));
-                let cds_ptr = lparam.0 as *mut COPYDATASTRUCT;
-                let cds = &*cds_ptr;
-                let data = slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
-                if let Ok(string) = String::from_utf8(data.to_vec()) {
-                    window
-                        .webview
-                        .ExecuteScript(PCWSTR(utils::create_utf_string(format!("window.glorp.parseArgs('{}')", string)).as_ptr()), None)
-                        .ok();
+                if let Ok(window) = create_main_window(Some(window.env.clone())) {
+                    let cds_ptr = lparam.0 as *mut COPYDATASTRUCT;
+                    let cds = &*cds_ptr;
+                    let data = slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                    if let Ok(string) = String::from_utf8(data.to_vec()) {
+                        let quoted = serde_json::to_string(&string).unwrap_or_else(|_| "\"\"".to_string());
+                        window
+                            .webview
+                            .ExecuteScript(PCWSTR(utils::create_utf_string(format!("window.glorp.parseArgs({})", quoted)).as_ptr()), None)
+                            .ok();
+                    }
                 }
             }
 

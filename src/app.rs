@@ -3,7 +3,8 @@ use crate::{constants, handlers, modules, utils, window};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use glorp_common::{FRAME_TIMING_NAME, SharedTimingState};
 use std::{
-    env, fs, io, path, result,
+    fs,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -14,24 +15,22 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Memory::*;
 use windows::core::*;
 
-pub fn init_fs() -> result::Result<(), io::Error> {
-    let user_profile = path::PathBuf::from(env::var("USERPROFILE").unwrap());
-    let client_dir = user_profile.join("Documents").join("glorp");
+pub fn init_fs() -> anyhow::Result<()> {
+    let client_dir = utils::settings_dir()?;
     let swap_dir = client_dir.join("swapper");
     let scripts_dir = client_dir.join("scripts").join("social");
     let flaglist_path = client_dir.join("user_flags.json");
     let blocklist_path = client_dir.join("user_blocklist.json");
-
-    let resources_dir = env::current_exe().unwrap().parent().unwrap().join("resources");
+    let resources_dir = utils::resources_dir()?;
 
     fs::create_dir_all(&swap_dir)?;
     fs::create_dir_all(&scripts_dir)?;
     fs::create_dir_all(&resources_dir)?;
 
-    if !path::Path::new(&flaglist_path).exists() {
+    if !Path::new(&flaglist_path).exists() {
         fs::write(&flaglist_path, constants::DEFAULT_FLAGS)?;
     }
-    if !path::Path::new(&blocklist_path).exists() {
+    if !Path::new(&blocklist_path).exists() {
         fs::write(&blocklist_path, constants::DEFAULT_BLOCKLIST)?;
     }
     Ok(())
@@ -39,10 +38,23 @@ pub fn init_fs() -> result::Result<(), io::Error> {
 
 pub(crate) static SHARED_STATS_PTR: AtomicU64 = AtomicU64::new(0);
 
-pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Window {
-    let mut webview2_folder: path::PathBuf = env::current_exe().unwrap();
-    webview2_folder.pop();
-    webview2_folder = webview2_folder.join("WebView2");
+fn load_js_bundle() -> String {
+    #[cfg(feature = "auto-update")]
+    match modules::lifecycle::read_js_bundle() {
+        Ok(buffer) => return buffer,
+        Err(e) => eprintln!("failed to read updated js bundle, using built-in fallback: {e:#}"),
+    }
+
+    #[cfg(feature = "editor-ignore")]
+    {
+        include_str!("../target/bundle.js").to_string()
+    }
+    #[cfg(not(feature = "editor-ignore"))]
+    String::new()
+}
+
+pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Result<window::Window> {
+    let webview2_folder = utils::webview2_dir()?;
 
     let fps_limit = config("renderFpsLimit", 0);
     unsafe {
@@ -83,12 +95,13 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Wind
         fs::rename(webview2_folder.join("vk_swiftshader.dll"), webview2_folder.join("OLD_vk_swiftshader.dll")).ok();
     }
 
-    let main_window = window::Window::new_core(&start_mode, args, env, state);
+    let main_window = window::Window::new_core(&start_mode, args, env, state)?;
     let discord_client: Arc<Mutex<Option<DiscordIpcClient>>> = Arc::new(Mutex::new(None));
     if config("discordRPC", true) {
         let mut client = DiscordIpcClient::new(constants::DISCORD_CLIENT_ID);
-        client.connect().ok();
-        *discord_client.lock().unwrap() = Some(client);
+        if client.connect().is_ok() {
+            *discord_client.lock().unwrap() = Some(client);
+        }
     }
 
     modules::priority::set(config("webviewPriority", "Normal".to_string()));
@@ -96,25 +109,11 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Wind
     if config("userscripts", true)
         && let Err(e) = modules::userscripts::load(&main_window.webview, false)
     {
-        eprintln!("Failed to load userscripts: {}", e);
+        eprintln!("Failed to load userscripts: {e:#}");
     }
 
     let main_window_ = main_window.clone();
-    let js_bundle = {
-        #[allow(unused)]
-        let mut buf = String::new();
-        #[cfg(feature = "editor-ignore")]
-        {
-            buf = include_str!("../target/bundle.js").to_string();
-        }
-
-        #[cfg(feature = "auto-update")]
-        if let Ok(buffer) = modules::lifecycle::read_js_bundle() {
-            buf = buffer;
-        }
-
-        buf
-    };
+    let js_bundle = load_js_bundle();
 
     let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
         *crate::SCRIPT_ID.lock().unwrap() = id;
@@ -139,8 +138,10 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Wind
             .ok();
     }
 
-    if config("realPing", false) {
-        modules::ping::load(&main_window.webview);
+    if config("realPing", false)
+        && let Err(e) = modules::ping::load(&main_window.webview)
+    {
+        eprintln!("Failed to initialize ping listener: {e:#}");
     }
 
     let main_window_for_message = main_window.clone();
@@ -158,7 +159,10 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Wind
             args.TryGetWebMessageAsString(&mut message).ok();
         }
         let message_string = take_pwstr(message);
-        handlers::handle_web_message(&webview, &main_window_for_message, &discord_client_for_message, &message_string)
+        if let Err(e) = handlers::handle_web_message(&webview, &main_window_for_message, &discord_client_for_message, &message_string) {
+            eprintln!("web message handler error: {e:#}");
+        }
+        Ok(())
     }));
     unsafe {
         main_window.webview.add_WebMessageReceived(&web_message_handler, &mut web_message_token).ok();
@@ -198,5 +202,5 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> window::Wind
             .ok();
     }
 
-    main_window_
+    Ok(main_window_)
 }
