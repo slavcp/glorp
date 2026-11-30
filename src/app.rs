@@ -4,7 +4,6 @@ use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use glorp_common::{FRAME_TIMING_NAME, SharedTimingState};
 use std::{
     fs,
-    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -19,20 +18,11 @@ pub fn init_fs() -> anyhow::Result<()> {
     let client_dir = utils::settings_dir()?;
     let swap_dir = client_dir.join("swapper");
     let scripts_dir = client_dir.join("scripts").join("social");
-    let flaglist_path = client_dir.join("user_flags.json");
-    let blocklist_path = client_dir.join("user_blocklist.json");
     let resources_dir = utils::resources_dir()?;
 
     fs::create_dir_all(&swap_dir)?;
     fs::create_dir_all(&scripts_dir)?;
     fs::create_dir_all(&resources_dir)?;
-
-    if !Path::new(&flaglist_path).exists() {
-        fs::write(&flaglist_path, constants::DEFAULT_FLAGS)?;
-    }
-    if !Path::new(&blocklist_path).exists() {
-        fs::write(&blocklist_path, constants::DEFAULT_BLOCKLIST)?;
-    }
     Ok(())
 }
 

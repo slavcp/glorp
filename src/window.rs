@@ -1,10 +1,11 @@
 use crate::{app::create_main_window, utils};
 use anyhow::Context;
 use std::{
-    env,
-    ffi::c_void,
-    process, slice, sync,
-    sync::atomic::{AtomicUsize, Ordering},
+    env, process, slice,
+    sync::{
+        self, Once,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use webview2_com::{Error, Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
@@ -18,6 +19,8 @@ use windows::{
 };
 
 static WINDOW_COUNT: AtomicUsize = AtomicUsize::new(0);
+static REGISTER_MAIN_CLASS: Once = Once::new();
+static REGISTER_SUB_CLASS: Once = Once::new();
 
 #[derive(Copy, Clone, serde::Serialize, serde::Deserialize, Default, Debug)]
 pub struct Position {
@@ -52,6 +55,7 @@ pub struct Window {
     pub webview: ICoreWebView2,
     pub state: WindowState,
     pub widget_wnd: Option<HWND>,
+    pub is_subwindow: bool,
 }
 
 impl Window {
@@ -66,18 +70,11 @@ impl Window {
             webview,
             state,
             widget_wnd,
+            is_subwindow: false,
         };
 
         unsafe {
-            let window_clone = Box::new(Window {
-                hwnd: window.hwnd,
-                env: window.env.clone(),
-                controller: window.controller.clone(),
-                webview: window.webview.clone(),
-                state,
-                widget_wnd: window.widget_wnd,
-            });
-            SetWindowLongPtrW(window.hwnd, GWLP_USERDATA, Box::into_raw(window_clone) as isize);
+            SetWindowLongPtrW(window.hwnd, GWLP_USERDATA, Box::into_raw(Box::new(window.clone())) as isize);
         }
 
         Ok(window)
@@ -175,29 +172,31 @@ impl Window {
 pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<WindowState>) -> anyhow::Result<(HWND, WindowState)> {
     unsafe {
         let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let icon = match LoadIconW(Some(hinstance), w!("icon")) {
-            Ok(icon) => icon,
-            Err(_) => LoadIconW(None, IDI_APPLICATION)?,
-        };
         let class_name = if is_subwindow {
             w!("krunker_webview_subwindow")
         } else {
             w!("krunker_webview")
         };
-        let wc = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(wnd_proc_setup),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinstance,
-            hIcon: icon,
-            hCursor: Default::default(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x00000000)),
-            lpszMenuName: PCWSTR::null(),
-            lpszClassName: class_name,
+        let register_once = if is_subwindow { &REGISTER_SUB_CLASS } else { &REGISTER_MAIN_CLASS };
+        let icon = match LoadIconW(Some(hinstance), w!("icon")) {
+            Ok(icon) => icon,
+            Err(_) => LoadIconW(None, IDI_APPLICATION)?,
         };
-
-        RegisterClassW(&wc);
+        register_once.call_once(|| {
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: icon,
+                hCursor: Default::default(),
+                hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+                lpszMenuName: PCWSTR::null(),
+                lpszClassName: class_name,
+            };
+            RegisterClassW(&wc);
+        });
 
         let screen_width = GetSystemMetrics(SM_CXSCREEN);
         let screen_height = GetSystemMetrics(SM_CYSCREEN);
@@ -293,7 +292,7 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
             None,
             None,
             Some(hinstance),
-            Some((is_subwindow as isize) as *mut c_void),
+            None,
         )?;
 
         if state.fullscreen {
@@ -327,6 +326,7 @@ where
                     webview: webview.clone(),
                     state,
                     widget_wnd: None,
+                    is_subwindow: true,
                 });
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(window) as isize);
             }
@@ -443,26 +443,26 @@ pub fn set_wv_settings(webview: &ICoreWebView2, controller: &ICoreWebView2Contro
     Ok(())
 }
 
-unsafe extern "system" fn wnd_proc_setup(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe fn send_copydata_args(webview: &ICoreWebView2, lparam: LPARAM) {
     unsafe {
-        if msg == WM_NCCREATE {
-            let create_struct = lparam.0 as *const CREATESTRUCTW;
-            let is_subwindow = (*create_struct).lpCreateParams as isize;
-            WINDOW_COUNT.fetch_add(1, Ordering::SeqCst);
-            let wnd_proc = if is_subwindow == 0 {
-                wnd_proc_main as *const () as isize
-            } else {
-                wnd_proc_subwindow as *const () as isize
-            };
-
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wnd_proc);
+        let cds = &*(lparam.0 as *const COPYDATASTRUCT);
+        let data = slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+        if let Ok(args) = std::str::from_utf8(data) {
+            let quoted = serde_json::to_string(args).unwrap_or_else(|_| "\"\"".to_string());
+            webview
+                .ExecuteScript(PCWSTR(utils::create_utf_string(format!("window.glorp.parseArgs({quoted})")).as_ptr()), None)
+                .ok();
         }
-        DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 }
 
-unsafe extern "system" fn wnd_proc_main(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
+        if msg == WM_NCCREATE {
+            WINDOW_COUNT.fetch_add(1, Ordering::SeqCst);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+
         let window_data_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Window;
         if window_data_ptr.is_null() {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -471,123 +471,60 @@ unsafe extern "system" fn wnd_proc_main(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 
         match msg {
             WM_SETFOCUS => {
-                let child = GetWindow(hwnd, GW_CHILD).ok();
-                if child.is_some() {
-                    SetFocus(child).ok();
+                if let Ok(child) = GetWindow(hwnd, GW_CHILD) {
+                    SetFocus(Some(child)).ok();
                 }
             }
-            WM_MOUSEWHEEL => {
+            WM_SIZE => {
+                let bounds = RECT {
+                    left: 0,
+                    top: 0,
+                    right: utils::LOWORD(lparam.0 as usize) as i32,
+                    bottom: utils::HIWORD(lparam.0 as usize) as i32,
+                };
+                window.controller.SetBounds(bounds).ok();
+            }
+            WM_MOUSEWHEEL if !window.is_subwindow => {
                 let delta = (utils::HIWORD(wparam.0) as i16) as i32;
                 let scroll_amount = delta as f32 / WHEEL_DELTA as f32;
                 window
                     .webview
                     .ExecuteScript(
-                        PCWSTR(utils::create_utf_string(format!("window.glorp.handleMouseWheel({})", scroll_amount)).as_ptr()),
+                        PCWSTR(utils::create_utf_string(format!("window.glorp.handleMouseWheel({scroll_amount})")).as_ptr()),
                         None,
                     )
                     .ok();
             }
-            crate::constants::WM_PING_RESULT => {
+            crate::constants::WM_PING_RESULT if !window.is_subwindow => {
                 let payload = format!("{{\"pingInfo\":{}}}", wparam.0);
                 window.webview.PostWebMessageAsJson(PCWSTR(utils::create_utf_string(payload).as_ptr())).ok();
             }
-            WM_DESTROY => {
-                window.controller.Close().ok();
-
-                let mut rect = RECT::default();
-                GetWindowRect(hwnd, &mut rect).ok();
-                window.state.position = Position::from(rect);
-                let styles = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-                window.state.fullscreen = (styles & WS_OVERLAPPEDWINDOW.0) == 0;
-
-                crate::CONFIG.lock().unwrap().set("lastPosition", window.state);
-
-                drop(Box::from_raw(window_data_ptr));
-                let count = WINDOW_COUNT.fetch_sub(1, Ordering::SeqCst);
-
-                if count == 1 {
-                    PostQuitMessage(0);
-                }
-            }
-            WM_SIZE => {
-                let bounds = RECT {
-                    left: 0,
-                    top: 0,
-                    right: utils::LOWORD(lparam.0 as usize) as i32,
-                    bottom: utils::HIWORD(lparam.0 as usize) as i32,
-                };
-                window.controller.SetBounds(bounds).ok();
-            }
             WM_COPYDATA => {
-                let cds_ptr = lparam.0 as *mut COPYDATASTRUCT;
-                let cds = &*cds_ptr;
-                let data: &[u8] = slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
-                if let Ok(mut string) = String::from_utf8(data.to_vec()) {
-                    string = serde_json::to_string(&string).unwrap_or_else(|_| String::new());
-                    window
-                        .webview
-                        .ExecuteScript(PCWSTR(utils::create_utf_string(format!("window.glorp.parseArgs({})", string)).as_ptr()), None)
-                        .ok();
-                }
-            }
-
-            _ => (),
-        }
-        DefWindowProcW(hwnd, msg, wparam, lparam)
-    }
-}
-
-unsafe extern "system" fn wnd_proc_subwindow(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe {
-        let window_data_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Window;
-        if window_data_ptr.is_null() {
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-        let window = &mut *window_data_ptr;
-
-        match msg {
-            WM_SETFOCUS => {
-                let child = GetWindow(hwnd, GW_CHILD).ok();
-                if child.is_some() {
-                    SetFocus(child).ok();
+                if !window.is_subwindow {
+                    send_copydata_args(&window.webview, lparam);
+                } else if WINDOW_COUNT.load(Ordering::SeqCst) == 1
+                    && let Ok(new_window) = create_main_window(Some(window.env.clone()))
+                {
+                    send_copydata_args(&new_window.webview, lparam);
                 }
             }
             WM_DESTROY => {
                 window.controller.Close().ok();
-                drop(Box::from_raw(window_data_ptr));
-                let count = WINDOW_COUNT.fetch_sub(1, Ordering::SeqCst);
 
-                if count == 1 {
+                if !window.is_subwindow {
+                    let mut rect = RECT::default();
+                    GetWindowRect(hwnd, &mut rect).ok();
+                    window.state.position = Position::from(rect);
+                    let styles = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                    window.state.fullscreen = (styles & WS_OVERLAPPEDWINDOW.0) == 0;
+                    crate::CONFIG.lock().unwrap().set("lastPosition", window.state);
+                }
+
+                drop(Box::from_raw(window_data_ptr));
+                if WINDOW_COUNT.fetch_sub(1, Ordering::SeqCst) == 1 {
                     PostQuitMessage(0);
                 }
             }
-            WM_SIZE => {
-                let bounds = RECT {
-                    left: 0,
-                    top: 0,
-                    right: utils::LOWORD(lparam.0 as usize) as i32,
-                    bottom: utils::HIWORD(lparam.0 as usize) as i32,
-                };
-                window.controller.SetBounds(bounds).ok();
-            }
-            WM_COPYDATA => {
-                if WINDOW_COUNT.load(Ordering::SeqCst) != 1 {
-                    return DefWindowProcW(hwnd, msg, wparam, lparam);
-                }
-                if let Ok(window) = create_main_window(Some(window.env.clone())) {
-                    let cds_ptr = lparam.0 as *mut COPYDATASTRUCT;
-                    let cds = &*cds_ptr;
-                    let data = slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
-                    if let Ok(string) = String::from_utf8(data.to_vec()) {
-                        let quoted = serde_json::to_string(&string).unwrap_or_else(|_| "\"\"".to_string());
-                        window
-                            .webview
-                            .ExecuteScript(PCWSTR(utils::create_utf_string(format!("window.glorp.parseArgs({})", quoted)).as_ptr()), None)
-                            .ok();
-                    }
-                }
-            }
-
             _ => (),
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)

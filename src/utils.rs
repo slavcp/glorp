@@ -3,7 +3,9 @@ use crate::CONFIG;
 use anyhow::Context;
 pub use glorp_common::{find_child_window_by_class, wide_str as create_utf_string};
 use std::{
+    collections::HashSet,
     convert, env, fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -89,6 +91,60 @@ pub fn resources_dir() -> anyhow::Result<PathBuf> {
 
 pub fn webview2_dir() -> anyhow::Result<PathBuf> {
     Ok(exe_dir()?.join("WebView2"))
+}
+
+#[derive(serde::Deserialize)]
+struct UserFilteredList {
+    #[serde(default, alias = "blocked", alias = "flags")]
+    entries: Vec<String>,
+    #[serde(default)]
+    disabled_defaults: HashSet<String>,
+}
+
+pub fn load_filtered_list(file_name: &str, defaults_json: &str, example_json: &str) -> Vec<String> {
+    let defaults: Vec<String> = serde_json::from_str(defaults_json).unwrap_or_default();
+    let Ok(dir) = settings_dir() else {
+        return defaults;
+    };
+    let path = dir.join(file_name);
+
+    let Ok(mut file) = fs::OpenOptions::new().write(true).read(true).create(true).truncate(false).open(&path) else {
+        eprintln!("can't open {}", path.display());
+        return defaults;
+    };
+
+    if file.metadata().is_ok_and(|m| m.len() == 0) {
+        file.write_all(example_json.as_bytes()).ok();
+    }
+
+    let content = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("can't read {}: {e}", path.display());
+            reset_example_file(&mut file, example_json);
+            return defaults;
+        }
+    };
+
+    let list = match serde_json::from_str::<UserFilteredList>(&content) {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("can't parse {}: {e}", path.display());
+            reset_example_file(&mut file, example_json);
+            return defaults;
+        }
+    };
+
+    defaults
+        .into_iter()
+        .filter(|entry| !list.disabled_defaults.contains(entry))
+        .chain(list.entries)
+        .collect()
+}
+
+fn reset_example_file(file: &mut fs::File, example_json: &str) {
+    file.set_len(0).ok();
+    file.write_all(example_json.as_bytes()).ok();
 }
 
 pub fn config<T: serde::de::DeserializeOwned>(setting: &str, default: T) -> T {
