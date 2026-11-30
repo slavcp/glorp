@@ -146,10 +146,10 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
         };
         let mut message = PWSTR::null();
         unsafe {
-            args.TryGetWebMessageAsString(&mut message).ok();
+            args.WebMessageAsJson(&mut message)?;
         }
-        let message_string = take_pwstr(message);
-        if let Err(e) = handlers::handle_web_message(&webview, &main_window_for_message, &discord_client_for_message, &message_string) {
+        let message_json = take_pwstr(message);
+        if let Err(e) = handlers::handle_web_message(&webview, &main_window_for_message, &discord_client_for_message, &message_json) {
             eprintln!("web message handler error: {e:#}");
         }
         Ok(())

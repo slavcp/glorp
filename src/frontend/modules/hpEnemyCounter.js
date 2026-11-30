@@ -15,7 +15,7 @@ class HpEnemyCounter {
 		this.observer = null;
 		this.pointCounter = null;
 		this.gameUpdateListener = (event) => {
-			if (event.data === "game-updated") {
+			if (event.data?.type === "game-updated") {
 				setTimeout(() => {
 					if (window.checkCompMode()) {
 						window.chrome.webview.removeEventListener("message", this.gameUpdateListener);

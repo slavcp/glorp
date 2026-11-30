@@ -3,7 +3,7 @@ import "./utils.js";
 
 let initialLoad = true;
 window.OffCliV = true;
-window.closeClient = () => window.chrome.webview.postMessage("close");
+window.closeClient = () => window.chrome.webview.postMessage({ type: "close" });
 
 window.glorp = new Promise((resolve) => {
 	function handler(event) {
@@ -14,7 +14,7 @@ window.glorp = new Promise((resolve) => {
 	}
 
 	window.chrome.webview.addEventListener("message", handler);
-	window.chrome.webview.postMessage("get-info");
+	window.chrome.webview.postMessage({ type: "get-info" });
 }).then((data) => (window.glorp = data));
 
 document.addEventListener(
@@ -33,20 +33,24 @@ document.addEventListener(
 			if (type === "wheel") window.glorp.handleMouseWheel = (deltaY) => listener(new WheelEvent("wheel", { deltaY }));
 		});
 
+		window.chrome.webview.addEventListener("message", (event) => {
+			if (event.data?.mouseWheel !== undefined) window.glorp.handleMouseWheel?.(event.data.mouseWheel);
+		});
+
 		hook(HTMLCanvasElement, "requestPointerLock", function (args, original) {
-			window.chrome.webview.postMessage("drag, false");
-			window.chrome.webview.postMessage("throttle, game");
+			window.chrome.webview.postMessage({ type: "drag", value: false });
+			window.chrome.webview.postMessage({ type: "throttle", status: "game" });
 
 			return original.call(this, { ...args[0], unadjustedMovement: window.glorp?.settings?.data?.rawInput });
 		});
 
 		document.addEventListener("pointerlockchange", () => {
 			if (!document.pointerLockElement) {
-				window.chrome.webview.postMessage("drag, true");
-				window.chrome.webview.postMessage("throttle, menu");
+				window.chrome.webview.postMessage({ type: "drag", value: true });
+				window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
 			} else {
 				// JUST in case showWindow ids or requestPointerLock hook misses transition
-				window.chrome.webview.postMessage("throttle, game");
+				window.chrome.webview.postMessage({ type: "throttle", status: "game" });
 			}
 		});
 
@@ -69,7 +73,6 @@ Object.defineProperty(window, "gameLoaded", {
 		// wait for window.glorp to resolve
 		if (window.glorp instanceof Promise) await window.glorp;
 
-		window.chrome.webview.postMessage("game-updated");
 		if (!initialLoad) return;
 		if (sessionStorage.getItem("justLaunched") === null) sessionStorage.setItem("justLaunched", true);
 		else sessionStorage.setItem("justLaunched", false);
@@ -119,14 +122,14 @@ Object.defineProperty(window, "gameLoaded", {
 		if (window.glorp?.settings?.data?.renderStats) import("./modules/renderFps.js");
 
 		if (window.glorp?.settings?.data?.rampBoost && !window.checkCompMode()) {
-			window.chrome.webview.postMessage("toggle-rboost, true");
+			window.chrome.webview.postMessage({ type: "toggle-rboost", value: true });
 
 			const gameUpdateListener = (event) => {
-				if (event.data === "game-updated")
+				if (event.data?.type === "game-updated")
 					setTimeout(() => {
 						if (window.checkCompMode()) {
 							window.chrome.webview.removeEventListener("message", gameUpdateListener);
-							window.chrome.webview.postMessage("toggle-rboost, false");
+							window.chrome.webview.postMessage({ type: "toggle-rboost", value: false });
 						}
 					}, 2000);
 			};
@@ -166,10 +169,10 @@ Object.defineProperty(window, "gameLoaded", {
 
 		if (window.glorp?.settings.data?.discordRPC) {
 			window.chrome.webview.addEventListener("message", (event) => {
-				if (event.data !== "game-updated") return;
+				if (event.data?.type !== "game-updated") return;
 				setTimeout(() => {
 					const gameStatus = window.getGameActivity();
-					window.chrome.webview.postMessage(`rpc-update, ${gameStatus.mode}, ${gameStatus.map}`);
+					window.chrome.webview.postMessage({ type: "rpc-update", mode: gameStatus.mode, map: gameStatus.map });
 				}, 2000);
 			});
 		}

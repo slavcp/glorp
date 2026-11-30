@@ -1,4 +1,4 @@
-use crate::{app::create_main_window, utils};
+use crate::{app::create_main_window, handlers, utils};
 use anyhow::Context;
 use std::{
     env, process, slice,
@@ -448,10 +448,7 @@ unsafe fn send_copydata_args(webview: &ICoreWebView2, lparam: LPARAM) {
         let cds = &*(lparam.0 as *const COPYDATASTRUCT);
         let data = slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
         if let Ok(args) = std::str::from_utf8(data) {
-            let quoted = serde_json::to_string(args).unwrap_or_else(|_| "\"\"".to_string());
-            webview
-                .ExecuteScript(PCWSTR(utils::create_utf_string(format!("window.glorp.parseArgs({quoted})")).as_ptr()), None)
-                .ok();
+            handlers::post_json(webview, &serde_json::json!({ "args": args }));
         }
     }
 }
@@ -487,17 +484,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             WM_MOUSEWHEEL if !window.is_subwindow => {
                 let delta = (utils::HIWORD(wparam.0) as i16) as i32;
                 let scroll_amount = delta as f32 / WHEEL_DELTA as f32;
-                window
-                    .webview
-                    .ExecuteScript(
-                        PCWSTR(utils::create_utf_string(format!("window.glorp.handleMouseWheel({scroll_amount})")).as_ptr()),
-                        None,
-                    )
-                    .ok();
+                handlers::post_json(&window.webview, &serde_json::json!({ "mouseWheel": scroll_amount }));
             }
             crate::constants::WM_PING_RESULT if !window.is_subwindow => {
-                let payload = format!("{{\"pingInfo\":{}}}", wparam.0);
-                window.webview.PostWebMessageAsJson(PCWSTR(utils::create_utf_string(payload).as_ptr())).ok();
+                handlers::post_json(&window.webview, &serde_json::json!({ "pingInfo": wparam.0 }));
             }
             WM_COPYDATA => {
                 if !window.is_subwindow {

@@ -26,7 +26,7 @@ class RealPing {
 			this.applyPingDisplay(this.ingamePing);
 			this.applyPingDisplay(this.menuPing);
 			this.interval = setInterval(() => {
-				window.chrome.webview.postMessage("ping");
+				window.chrome.webview.postMessage({ type: "ping" });
 			}, 3000);
 
 			this.listener = window.chrome.webview.addEventListener("message", (event) => {

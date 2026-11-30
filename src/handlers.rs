@@ -12,17 +12,27 @@ use windows::{
     core::*,
 };
 
-pub fn parse_web_message_value(value: &str) -> serde_json::Value {
-    if let Ok(bool_val) = value.parse::<bool>() {
-        serde_json::Value::Bool(bool_val)
-    } else if let Ok(int_val) = value.parse::<i64>() {
-        serde_json::Value::Number(serde_json::Number::from(int_val))
-    } else if let Ok(float_val) = value.parse::<f64>()
-        && let Some(num) = serde_json::Number::from_f64((float_val * 100.0).round() / 100.0)
-    {
-        serde_json::Value::Number(num)
-    } else {
-        serde_json::Value::String(value.to_string())
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum ClientMessage {
+    SetConfig { setting: String, value: serde_json::Value },
+    ObsPlugin { value: bool },
+    GetInfo,
+    Drag { value: bool },
+    Throttle { status: String },
+    Close,
+    ClearCache,
+    Open { target: String },
+    RpcUpdate { mode: String, map: String },
+    ToggleRboost { value: bool },
+    Ping,
+}
+
+pub fn post_json<T: serde::Serialize>(webview: &ICoreWebView2, payload: &T) {
+    if let Ok(json) = serde_json::to_string(payload) {
+        unsafe {
+            webview.PostWebMessageAsJson(PCWSTR(utils::create_utf_string(json).as_ptr())).ok();
+        }
     }
 }
 
@@ -67,7 +77,7 @@ pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWe
             if uri.contains("game-info") || uri.contains("lobby-ranked") {
                 if let Some(webview) = webview {
                     unsafe {
-                        webview.PostWebMessageAsString(w!("game-updated")).ok();
+                        webview.PostWebMessageAsJson(w!("{\"type\":\"game-updated\"}")).ok();
                     }
                 }
                 return Ok(());
@@ -238,17 +248,15 @@ pub fn handle_web_message(
     webview: &ICoreWebView2,
     main_window: &window::Window,
     discord_client: &Arc<Mutex<Option<DiscordIpcClient>>>,
-    message_string: &str,
+    message_json: &str,
 ) -> anyhow::Result<()> {
-    let parts: Vec<&str> = message_string.split(", ").map(|s| s.trim()).collect();
-    debug_print!("web message: {message_string}");
+    debug_print!("web message: {message_json}");
+    let message: ClientMessage = serde_json::from_str(message_json).context("invalid client message")?;
 
-    match parts.as_slice() {
-        ["set-config", setting, value] => {
-            crate::CONFIG.lock().unwrap().set(setting, parse_web_message_value(value));
-
-            if *setting == "renderFpsLimit"
-                && let Ok(fps_limit) = value.parse::<u64>()
+    match message {
+        ClientMessage::SetConfig { setting, value } => {
+            if setting == "renderFpsLimit"
+                && let Some(fps_limit) = value.as_u64()
             {
                 let ptr = crate::app::SHARED_STATS_PTR.load(Ordering::SeqCst);
                 if ptr != 0 {
@@ -257,33 +265,33 @@ pub fn handle_web_message(
                     }
                 }
             }
+
+            crate::CONFIG.lock().unwrap().set(&setting, value);
         }
-        ["obs-plugin", value] => {
-            let install = value.parse::<bool>().unwrap_or(false);
-            modules::obs::set_plugin_installed(webview, install);
-            if !install {
+        ClientMessage::ObsPlugin { value } => {
+            modules::obs::set_plugin_installed(webview, value);
+            if !value {
                 crate::CONFIG.lock().unwrap().set("obsCapturePlugin", false);
             }
         }
-        ["get-info"] => {
+        ClientMessage::GetInfo => {
             send_info(webview)?;
         }
-        ["drag", value] => {
+        ClientMessage::Drag { value } => {
             const ENABLED: usize = 2;
             const DISABLED: usize = 0;
-            let value = value.parse::<bool>().unwrap_or(false);
             unsafe {
                 PostMessageW(main_window.widget_wnd, WM_USER, WPARAM(if value { DISABLED } else { ENABLED }), LPARAM(0)).ok();
             }
         }
-        ["throttle", status] => {
-            let setting = if *status == "game" { "throttle" } else { "inMenuThrottle" };
+        ClientMessage::Throttle { status } => {
+            let setting = if status == "game" { "throttle" } else { "inMenuThrottle" };
             utils::set_cpu_throttling(webview, config(setting, 1.0));
         }
-        ["close"] => unsafe {
+        ClientMessage::Close => unsafe {
             PostQuitMessage(0);
         },
-        ["clear-cache"] => {
+        ClientMessage::ClearCache => {
             // keep dedupe cache in sync
             utils::set_cpu_throttling(webview, 1.0);
             unsafe {
@@ -294,11 +302,11 @@ pub fn handle_web_message(
                 webview.Reload().ok();
             }
         }
-        ["open", target] => {
-            open_documents_subpath(target)?;
+        ClientMessage::Open { target } => {
+            open_documents_subpath(&target)?;
         }
-        ["rpc-update", part1, part2] => {
-            let state = format!("{} on {}", part1, part2);
+        ClientMessage::RpcUpdate { mode, map } => {
+            let state = format!("{mode} on {map}");
             if let Some(client) = &mut *discord_client.lock().unwrap() {
                 let activity = activity::Activity::new().details("Krunker").state(&state).assets(activity::Assets::new());
                 if let Err(e) = client.set_activity(activity) {
@@ -306,18 +314,16 @@ pub fn handle_web_message(
                 }
             }
         }
-        ["toggle-rboost", value] => {
+        ClientMessage::ToggleRboost { value } => {
             const ENABLED: usize = 1;
             const DISABLED: usize = 3;
-            let value = value.parse::<bool>().unwrap_or(false);
             unsafe {
                 PostMessageW(main_window.widget_wnd, WM_USER, WPARAM(if value { ENABLED } else { DISABLED }), LPARAM(0)).ok();
             }
         }
-        ["ping"] => {
+        ClientMessage::Ping => {
             modules::ping::ping(main_window.hwnd);
         }
-        _ => {}
     }
 
     Ok(())

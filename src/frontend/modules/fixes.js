@@ -1,5 +1,5 @@
-window.chrome.webview.postMessage("drag, true");
-window.chrome.webview.postMessage("throttle, menu");
+window.chrome.webview.postMessage({ type: "drag", value: true });
+window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
 
 // trick for hiding "PRESS ESC TO EXIT POINTER LOCK" also breaks the default notification for downloads
 const originalExportSettings = window.exportSettings;
@@ -17,7 +17,7 @@ window.showWindow = (...args) => {
 	switch (number) {
 		case 3:
 		case 53:
-			window.chrome.webview.postMessage("throttle, game");
+			window.chrome.webview.postMessage({ type: "throttle", status: "game" });
 			break;
 		case 15:
 		case 26:
@@ -33,7 +33,7 @@ window.showWindow = (...args) => {
 		case 51:
 		case 16:
 		case 34:
-			window.chrome.webview.postMessage("throttle, menu");
+			window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
 			break;
 	}
 	return originalshowWindow.apply(this, args);
@@ -41,8 +41,8 @@ window.showWindow = (...args) => {
 
 const originalclosWind = window.closWind;
 window.closWind = (...args) => {
-	window.chrome.webview.postMessage("drag, true");
-	window.chrome.webview.postMessage("throttle, menu");
+	window.chrome.webview.postMessage({ type: "drag", value: true });
+	window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
 	return originalclosWind.apply(this, args);
 };
 

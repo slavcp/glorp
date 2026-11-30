@@ -2,6 +2,21 @@ import cSettings from "../cSettings.json";
 
 const debounceTimers = new Map();
 
+const BUTTON_ACTIONS = {
+	swapper: () => window.chrome.webview.postMessage({ type: "open", target: "swapper" }),
+	blocklist: () => window.chrome.webview.postMessage({ type: "open", target: "blocklist" }),
+	userscripts: () => window.chrome.webview.postMessage({ type: "open", target: "userscripts" }),
+	clearCache: () => {
+		if (!confirm("Are you sure you want to clear cache and local storage?")) return;
+		localStorage.clear();
+		sessionStorage.clear();
+		window.chrome.webview.postMessage({ type: "clear-cache" });
+	},
+	showChangelog: () => window.glorp.showChangelogPopup(window.glorp.version),
+};
+
+window.glorp.settings.runAction = (id) => BUTTON_ACTIONS[id]?.();
+
 window.glorp.settings.changeSetting = (id, value, slider) => {
 	if (value === "") return;
 	document.querySelector(`#${id}`).value = value;
@@ -9,7 +24,7 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 	if (typeof value === "string") {
 		const numberRegex = /^-?\d*\.?\d+$/;
 		if (numberRegex.test(value)) {
-			if (value.includes(".")) value = Number.parseFloat(value);
+			if (value.includes(".")) value = Math.round(Number.parseFloat(value) * 100) / 100;
 			else value = Number.parseInt(value, 10);
 		}
 	}
@@ -21,7 +36,7 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 
 		debounceTimers[id] = setTimeout(() => {
 			window.glorp.settings.data[id] = value;
-			window.chrome.webview.postMessage(`set-config, ${id}, ${value}`);
+			window.chrome.webview.postMessage({ type: "set-config", setting: id, value });
 
 			debounceTimers.delete(id);
 		}, 500);
@@ -39,12 +54,12 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 				document.querySelector("#obsCapturePlugin").checked = false;
 				return;
 			}
-			window.chrome.webview.postMessage(`obs-plugin, ${value}`);
+			window.chrome.webview.postMessage({ type: "obs-plugin", value });
 			break;
 		case "rampBoost":
 			if (value) {
-				if (!window.checkCompMode()) window.chrome.webview.postMessage("toggle-rboost, true");
-			} else window.chrome.webview.postMessage("toggle-rboost, false");
+				if (!window.checkCompMode()) window.chrome.webview.postMessage({ type: "toggle-rboost", value: true });
+			} else window.chrome.webview.postMessage({ type: "toggle-rboost", value: false });
 			break;
 		case "exitButton":
 			document.querySelector("#clientExit").style.display = `${value ? "flex" : "none"}`;
@@ -99,7 +114,7 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 	}
 
 	window.glorp.settings.data[id] = value;
-	window.chrome.webview.postMessage(`set-config, ${id}, ${value}`);
+	window.chrome.webview.postMessage({ type: "set-config", setting: id, value });
 };
 
 class SettingsManager {
@@ -142,7 +157,7 @@ class SettingsManager {
 										<span class='slider'></span>
 								</label>
                 ${option.button
-						? `<div class="settingsBtn" style="margin-right: 20px; width: auto" onclick="${option.buttonAction}">${option.button}</div>`
+						? `<div class="settingsBtn" style="margin-right: 20px; width: auto" onclick='window.glorp.settings.runAction("${option.id}")'>${option.button}</div>`
 						: ""
 					}`;
 			// biome-ignore format: see above
@@ -159,7 +174,7 @@ class SettingsManager {
 				)}</select>`;
 			case "none":
 				return option.button
-					? `<div class="settingsBtn" style="margin-right: 20px; width: auto" onclick="${option.buttonAction}">${option.button}</div>`
+					? `<div class="settingsBtn" style="margin-right: 20px; width: auto" onclick='window.glorp.settings.runAction("${option.id}")'>${option.button}</div>`
 					: "";
 		}
 	}

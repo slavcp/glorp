@@ -22,7 +22,6 @@
 		"category": "Main",
 		"defaultValue": true,
 		"button": "Open folder",
-		"buttonAction": "window.chrome.webview.postMessage('open, swapper')",
 		"needsRestart": true
 	},
 	"blocklist": {
@@ -33,7 +32,6 @@
 		"category": "Main",
 		"defaultValue": true,
 		"button": "Open file",
-		"buttonAction": "window.chrome.webview.postMessage('open, blocklist')",
 		"needsRestart": true
 	},
 	"userscripts": {
@@ -44,7 +42,6 @@
 		"category": "Main",
 		"defaultValue": true,
 		"button": "Open folder",
-		"buttonAction": "window.chrome.webview.postMessage('open, userscripts')",
 		"needsRestart": true
 	},
 	"checkUpdates": {
@@ -84,8 +81,7 @@
 		"id": "clearCache",
 		"type": "none",
 		"category": "Main",
-		"button": "Clear Now",
-		"buttonAction": "if(confirm('Are you sure you want to clear cache and local storage?')) { localStorage.clear(); sessionStorage.clear(); window.chrome.webview.postMessage('clear-cache'); }"
+		"button": "Clear Now"
 	},
 	"rampBoost": {
 		"name": "Ramp Boosting",
@@ -184,7 +180,6 @@
 		"id": "showChangelog",
 		"type": "checkbox",
 		"button": "Show Now",
-		"buttonAction": "window.glorp.showChangelogPopup(window.glorp.version)",
 		"category": "UI",
 		"defaultValue": true
 	},
