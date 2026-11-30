@@ -48,21 +48,23 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
     let webview2_folder = utils::webview2_dir()?;
 
     let fps_limit = config("renderFpsLimit", 0);
-    unsafe {
-        if let Ok(mapping) = CreateFileMappingW(
-            INVALID_HANDLE_VALUE,
-            None,
-            PAGE_READWRITE,
-            0,
-            size_of::<SharedTimingState>() as u32,
-            FRAME_TIMING_NAME,
-        ) {
-            let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<SharedTimingState>());
-            if !view.Value.is_null() {
-                std::ptr::write_bytes(view.Value as *mut u8, 0, size_of::<SharedTimingState>());
-                let shared = &*(view.Value as *const SharedTimingState);
-                shared.target_fps.store(fps_limit, Ordering::Relaxed);
-                SHARED_STATS_PTR.store(view.Value as u64, Ordering::SeqCst);
+    if config("hardFlip", true) {
+        unsafe {
+            if let Ok(mapping) = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                size_of::<SharedTimingState>() as u32,
+                FRAME_TIMING_NAME,
+            ) {
+                let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<SharedTimingState>());
+                if !view.Value.is_null() {
+                    std::ptr::write_bytes(view.Value as *mut u8, 0, size_of::<SharedTimingState>());
+                    let shared = &*(view.Value as *const SharedTimingState);
+                    shared.target_fps.store(fps_limit, Ordering::Relaxed);
+                    SHARED_STATS_PTR.store(view.Value as u64, Ordering::SeqCst);
+                }
             }
         }
     }
@@ -100,7 +102,7 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
         }
     }
 
-    if let Err(e) = modules::priority::set(config("webviewPriority", "Normal".to_string())) {
+    if let Err(e) = modules::priority::set(config("webviewPriority", "High".to_string())) {
         eprintln!("failed to set process priority: {e:#}");
     }
 

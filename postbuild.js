@@ -24,6 +24,14 @@ function copyDirAll(source, destination) {
 }
 
 try {
+	const srcManifests = fs.readdirSync(webview2RuntimeDir).filter((name) => name.endsWith(".manifest"));
+	if (
+		fs.existsSync(targetWebview2Dir) &&
+		srcManifests.some((manifest) => !fs.existsSync(path.join(targetWebview2Dir, manifest)))
+	) {
+		fs.rmSync(targetWebview2Dir, { recursive: true, force: true });
+	}
+
 	fs.mkdirSync(targetWebview2Dir, { recursive: true });
 	fs.mkdirSync(targetResourcesDir, { recursive: true });
 
@@ -41,10 +49,18 @@ try {
 		}
 	}
 
-	const vcruntimePath = path.join(targetDir, "vcruntime140_1.dll");
-	if (!fs.existsSync(vcruntimePath)) {
-		const resourcesVcruntimePath = path.join(process.cwd(), "resources", "vcruntime140_1.dll");
-		if (fs.existsSync(resourcesVcruntimePath)) fs.copyFileSync(resourcesVcruntimePath, vcruntimePath);
+	for (const runtimeDll of ["vcruntime140.dll", "vcruntime140_1.dll"]) {
+		const srcPath = path.join(process.cwd(), "resources", runtimeDll);
+		if (!fs.existsSync(srcPath)) continue;
+
+		const targetDllPath = path.join(targetDir, runtimeDll);
+		if (!fs.existsSync(targetDllPath)) fs.copyFileSync(srcPath, targetDllPath);
+	}
+
+	const wv2VcruntimeSrc = path.join(process.cwd(), "resources", "vcruntime140.dll");
+	const wv2VcruntimeDst = path.join(targetWebview2Dir, "vcruntime140.dll");
+	if (fs.existsSync(wv2VcruntimeSrc) && !fs.existsSync(wv2VcruntimeDst)) {
+		fs.copyFileSync(wv2VcruntimeSrc, wv2VcruntimeDst);
 	}
 
 	const bundleVersionPath = path.join(process.cwd(), "target", "bundle_version");

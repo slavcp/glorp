@@ -8,7 +8,7 @@ use std::{
     ffi::c_void,
     mem,
     sync::{
-        LazyLock, OnceLock, RwLock,
+        LazyLock, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -89,6 +89,7 @@ fn get_idxgi() -> anyhow::Result<(IDXGIFactory2, IDXGISwapChain1)> {
 
 static ORIGINAL_CREATE_SWAPCHAIN: OnceLock<CreateSwapchainFn> = OnceLock::new();
 static ORIGINAL_PRESENT: OnceLock<PresentFn> = OnceLock::new();
+static PRESENT_HOOK_LOCK: Mutex<()> = Mutex::new(());
 
 static WAIT_HANDLE: LazyLock<RwLock<HashMap<usize, SendHandle>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 static WAIT_HANDLE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -99,45 +100,59 @@ static MISSING_TIMING_MAPPING_LOGGED: AtomicBool = AtomicBool::new(false);
 static GLOBAL_LIMIT_CLOCK: LazyLock<RwLock<Option<std::time::Instant>>> = LazyLock::new(|| RwLock::new(None));
 static MAIN_SWAPCHAIN_CREATED: AtomicBool = AtomicBool::new(false);
 
+unsafe fn ensure_present_hook(swap_chain: &IDXGISwapChain1) -> anyhow::Result<()> {
+    if ORIGINAL_PRESENT.get().is_some() {
+        return Ok(());
+    }
+    let _guard = PRESENT_HOOK_LOCK.lock().unwrap();
+    if ORIGINAL_PRESENT.get().is_some() {
+        return Ok(());
+    }
+    unsafe {
+        let present_target = swap_chain.vtable().Present1 as *mut c_void;
+        let original_present = MinHook::create_hook(present_target, present_hk as *mut c_void).map_err(|e| anyhow::anyhow!("Present1 hook failed: {e:?}"))?;
+        debug_print!("render: Present1 hook created, trampoline={original_present:p}");
+        #[allow(clippy::missing_transmute_annotations)]
+        let _ = ORIGINAL_PRESENT.set(mem::transmute(original_present));
+        MinHook::enable_hook(present_target).map_err(|e| anyhow::anyhow!("enable Present1 hook failed: {e:?}"))?;
+        debug_print!("render: Present1 hook enabled");
+    }
+    Ok(())
+}
+
 unsafe fn install_hooks() -> anyhow::Result<()> {
     unsafe {
-        debug_print!("render: creating dummy D3D11 objects for hook discovery");
-        let (factory, swap_chain) = get_idxgi().context("failed to create dummy D3D11 objects")?;
+        let mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, FRAME_TIMING_NAME).context("GlorpFrameTiming mapping absent")?;
+        debug_print!("render: opened frame timing mapping={mapping:?}");
+        let ptr = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<SharedTimingState>());
+        let _ = CloseHandle(mapping);
+        if !ptr.Value.is_null() {
+            SHARED_MEM_PTR.store(ptr.Value as u64, Ordering::Release);
+            debug_print!("render: mapped frame timing state={:?}", ptr.Value);
+        } else {
+            debug_print!("render: MapViewOfFile for frame timing returned null");
+        }
 
+        capture::capture_init();
+
+        // Hook CreateSwapChainForComposition via CreateDXGIFactory1 first (<1ms, no D3D11CreateDevice stall)
+        // so the hook is active before Chromium creates the initial WebView2 composition swap chain.
+        let factory: IDXGIFactory2 = CreateDXGIFactory1().context("CreateDXGIFactory1 failed")?;
         let create_swapchain_target = factory.vtable().CreateSwapChainForComposition as *mut c_void;
         let original_create_swapchain = MinHook::create_hook(create_swapchain_target, create_swapchain_hk as *mut c_void)
             .map_err(|e| anyhow::anyhow!("CreateSwapChainForComposition hook failed: {e:?}"))?;
         debug_print!("render: swap-chain hook created, trampoline={original_create_swapchain:p}");
-
-        let original_present = MinHook::create_hook(swap_chain.vtable().Present1 as *mut c_void, present_hk as *mut c_void)
-            .map_err(|e| anyhow::anyhow!("Present1 hook failed: {e:?}"))
-            .inspect_err(|_| {
-                let _ = MinHook::remove_hook(create_swapchain_target);
-            })?;
-        debug_print!("render: Present1 hook created, trampoline={original_present:p}");
-
         #[allow(clippy::missing_transmute_annotations)]
-        {
-            let _ = ORIGINAL_CREATE_SWAPCHAIN.set(mem::transmute(original_create_swapchain));
-            let _ = ORIGINAL_PRESENT.set(mem::transmute(original_present));
+        let _ = ORIGINAL_CREATE_SWAPCHAIN.set(mem::transmute(original_create_swapchain));
+        MinHook::enable_hook(create_swapchain_target).map_err(|e| anyhow::anyhow!("cannot enable swap-chain hook: {e:?}"))?;
+        debug_print!("render: CreateSwapChainForComposition hook enabled");
+
+        if ORIGINAL_PRESENT.get().is_none() {
+            debug_print!("render: creating dummy D3D11 objects for Present1 discovery");
+            let (_dummy_factory, swap_chain) = get_idxgi().context("failed to create dummy D3D11 objects")?;
+            ensure_present_hook(&swap_chain)?;
         }
 
-        capture::capture_init();
-        if let Ok(mapping) = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, FRAME_TIMING_NAME) {
-            debug_print!("render: opened frame timing mapping={mapping:?}");
-            // 24 bytes for SharedTimingState
-            let ptr = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size_of::<SharedTimingState>());
-            let _ = CloseHandle(mapping);
-            if !ptr.Value.is_null() {
-                SHARED_MEM_PTR.store(ptr.Value as u64, Ordering::Release);
-                debug_print!("render: mapped frame timing state={:?}", ptr.Value);
-            } else {
-                debug_print!("render: MapViewOfFile for frame timing returned null");
-            }
-        }
-
-        MinHook::enable_all_hooks().map_err(|e| anyhow::anyhow!("cannot enable hooks: {e:?}"))?;
-        debug_print!("render: all MinHook hooks enabled");
         Ok(())
     }
 }
@@ -166,30 +181,36 @@ unsafe extern "system" fn create_swapchain_hk(
         if (*pdesc).Width < 600 || (*pdesc).Height < 600 || MAIN_SWAPCHAIN_CREATED.load(Ordering::Acquire) {
             let result = original_fn(this, pdevice, pdesc, prestricttooutput, ppswapchain);
 
-            // new swapchain creation can be on the same address as a destroyed one, so purge stale wait handle
-            if result.is_ok()
-                && !ppswapchain.is_null()
-                && let Some(old_handle) = WAIT_HANDLE.write().unwrap().remove(&(*ppswapchain as usize))
-            {
-                if !old_handle.0.is_invalid() {
-                    let _ = CloseHandle(old_handle.0);
+            if result.is_ok() && !ppswapchain.is_null() {
+                if ORIGINAL_PRESENT.get().is_none()
+                    && let Some(swap_chain) = IDXGISwapChain1::from_raw_borrowed(&*ppswapchain)
+                {
+                    let _ = ensure_present_hook(swap_chain);
                 }
-                debug_print!("render: purged stale wait handle for reused swapchain address {:?}", *ppswapchain);
-                // bump when WAIT_HANDLE changes so the per-thread caches in present_hk drop stale entries
-                WAIT_HANDLE_GENERATION.fetch_add(1, Ordering::Release);
+
+                // new swapchain creation can be on the same address as a destroyed one, so purge stale wait handle
+                if let Some(old_handle) = WAIT_HANDLE.write().unwrap().remove(&(*ppswapchain as usize)) {
+                    if !old_handle.0.is_invalid() {
+                        let _ = CloseHandle(old_handle.0);
+                    }
+                    debug_print!("render: purged stale wait handle for reused swapchain address {:?}", *ppswapchain);
+                    // bump when WAIT_HANDLE changes so the per-thread caches in present_hk drop stale entries
+                    WAIT_HANDLE_GENERATION.fetch_add(1, Ordering::Release);
+                }
             }
             return result;
         }
         debug_print!(
-            "render: CreateSwapChainForComposition called original={}x{} buffers={} format={} flags={:#x}",
+            "render: CreateSwapChainForComposition called original={}x{} buffers={} format={} usage={:#x} flags={:#x}",
             (*pdesc).Width,
             (*pdesc).Height,
             (*pdesc).BufferCount,
             (*pdesc).Format.0,
+            (*pdesc).BufferUsage.0,
             (*pdesc).Flags
         );
         let mut desc = *pdesc;
-        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.BufferCount = 2; // 2 is the minimum
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; // discard crashes
         desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
@@ -208,6 +229,8 @@ unsafe extern "system" fn create_swapchain_hk(
         let Some(swap_chain) = IDXGISwapChain1::from_raw_borrowed(&sc_raw) else {
             return result;
         };
+        let _ = ensure_present_hook(swap_chain);
+
         // Learn the real D3D11 device from this swap chain and hand it to the capture module
         // (it invalidates any shared texture so it is re-created against this swap chain).
         let device = match swap_chain.GetDevice::<ID3D11Device>() {

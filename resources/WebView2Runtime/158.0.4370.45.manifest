@@ -1,8 +1,8 @@
 <assembly
   xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'>
   <assemblyIdentity
-      name='145.0.3800.97'
-      version='145.0.3800.97'
+      name='158.0.4370.45'
+      version='158.0.4370.45'
       type='win32'/>
   <file name='msedge_elf.dll'/>
 </assembly>

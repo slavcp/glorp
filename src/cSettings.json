@@ -260,7 +260,7 @@
 		"description": "Higher priority yields slightly better performance but might cause instabilities",
 		"type": "select",
 		"category": "Tweaks",
-		"defaultValue": "Normal",
+		"defaultValue": "High",
 		"needsRestart": true,
 		"options": ["High", "Above Normal", "Normal", "Below Normal", "Low", "Idle"]
 	}
