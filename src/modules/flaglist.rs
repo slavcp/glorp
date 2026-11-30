@@ -9,6 +9,6 @@ const EXAMPLE_FLAGS: &str = r#"{
     ]
 }"#;
 
-pub fn load() -> String {
-    utils::load_filtered_list("user_flags.json", constants::DEFAULT_FLAGS, EXAMPLE_FLAGS).join(" ")
+pub fn load() -> anyhow::Result<String> {
+    Ok(utils::load_filtered_list("user_flags.json", constants::DEFAULT_FLAGS, EXAMPLE_FLAGS)?.join(" "))
 }

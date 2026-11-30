@@ -1,5 +1,6 @@
 use crate::utils::config;
 use crate::{constants, handlers, modules, utils, window};
+use anyhow::Context;
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use glorp_common::{FRAME_TIMING_NAME, SharedTimingState};
 use std::{
@@ -66,7 +67,10 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
         }
     }
 
-    let mut args = modules::flaglist::load();
+    let mut args = modules::flaglist::load().unwrap_or_else(|e| {
+        eprintln!("failed to load flags, using defaults: {e:#}");
+        serde_json::from_str::<Vec<String>>(constants::DEFAULT_FLAGS).unwrap_or_default().join(" ")
+    });
     if config("uncapFps", true) {
         args.push_str(" --disable-frame-rate-limit");
     }
@@ -96,7 +100,9 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
         }
     }
 
-    modules::priority::set(config("webviewPriority", "Normal".to_string()));
+    if let Err(e) = modules::priority::set(config("webviewPriority", "Normal".to_string())) {
+        eprintln!("failed to set process priority: {e:#}");
+    }
 
     if config("userscripts", true)
         && let Err(e) = modules::userscripts::load(&main_window.webview, false)
@@ -106,19 +112,20 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
 
     let main_window_ = main_window.clone();
     let js_bundle = load_js_bundle();
-
-    let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
-        *crate::SCRIPT_ID.lock().unwrap() = id;
-        Ok(())
-    }));
-    unsafe {
-        main_window
-            .webview
-            .AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(js_bundle).as_ptr()), &handler)
-            .ok();
+    if !js_bundle.is_empty() {
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
+            *crate::SCRIPT_ID.lock().unwrap() = id;
+            Ok(())
+        }));
+        unsafe {
+            main_window
+                .webview
+                .AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(js_bundle).as_ptr()), &handler)
+                .context("AddScriptToExecuteOnDocumentCreated")?;
+        }
     }
 
-    handlers::set_handlers(&main_window.webview, &main_window.env);
+    handlers::set_handlers(&main_window.webview, &main_window.env).context("set_handlers")?;
 
     unsafe {
         main_window
@@ -127,7 +134,7 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
                 PCWSTR(utils::create_utf_string("*://matchmaker.krunker.io/game-info*").as_ptr()),
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
             )
-            .ok();
+            .context("AddWebResourceRequestedFilter")?;
     }
 
     if config("realPing", false)
@@ -157,11 +164,14 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
         Ok(())
     }));
     unsafe {
-        main_window.webview.add_WebMessageReceived(&web_message_handler, &mut web_message_token).ok();
+        main_window
+            .webview
+            .add_WebMessageReceived(&web_message_handler, &mut web_message_token)
+            .context("add_WebMessageReceived")?;
     }
 
     unsafe {
-        main_window.webview.Navigate(w!("https://krunker.io")).ok();
+        main_window.webview.Navigate(w!("https://krunker.io")).context("Navigate")?;
     }
 
     let mut accelerator_token = 0i64;
@@ -183,7 +193,9 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
             args.VirtualKey(&mut pressed_key)?;
         }
 
-        main_window_for_accelerator.handle_accelerator_key(pressed_key as u16);
+        if let Err(e) = main_window_for_accelerator.handle_accelerator_key(pressed_key as u16) {
+            eprintln!("accelerator handler error: {e:#}");
+        }
         Ok(())
     }));
     unsafe {
@@ -191,7 +203,7 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
             .controller
             .clone()
             .add_AcceleratorKeyPressed(&accelerator_handler, &mut accelerator_token)
-            .ok();
+            .context("add_AcceleratorKeyPressed")?;
     }
 
     Ok(main_window_)

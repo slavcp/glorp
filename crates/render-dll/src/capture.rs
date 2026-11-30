@@ -1,3 +1,4 @@
+use anyhow::Context;
 use glorp_common::{CAPTURE_INFO_SIZE, CAPTURE_MAGIC, CAPTURE_VERSION, GlorpCaptureInfo, READER_ACTIVE, wide_str};
 use std::{
     ffi::c_void,
@@ -85,36 +86,25 @@ impl Capture {
 
 static CAPTURE: LazyLock<Mutex<Option<Capture>>> = LazyLock::new(|| Mutex::new(None));
 
-/// Create the PID-scoped named control block + frame event and map the control block.
-/// Best-effort & non-fatal: if anything fails, capture simply stays off and the existing
-/// frame-timing feature keeps working. Called from `attach()`.
-pub fn capture_init() {
-    let pid = unsafe { GetCurrentProcessId() };
-    crate::debug_print!("capture: initialization started for pid {pid}");
+unsafe fn capture_init_inner(pid: u32) -> anyhow::Result<()> {
     unsafe {
         let info_name = wide_str(format!("GlorpCaptureInfo_{pid}"));
         let event_name = wide_str(format!("GlorpCaptureFrame_{pid}"));
 
-        let mapping = match CreateFileMappingW(
+        let mapping = CreateFileMappingW(
             INVALID_HANDLE_VALUE,
             None,
             PAGE_READWRITE,
             0,
             CAPTURE_INFO_SIZE as u32,
             PCWSTR(info_name.as_ptr()),
-        ) {
-            Ok(m) => m,
-            Err(_e) => {
-                crate::debug_print!("capture: CreateFileMappingW failed: {_e}");
-                return;
-            }
-        };
+        )
+        .context("CreateFileMappingW failed")?;
 
         let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, CAPTURE_INFO_SIZE);
         if view.Value.is_null() {
-            crate::debug_print!("capture: MapViewOfFile failed");
             let _ = CloseHandle(mapping);
-            return;
+            anyhow::bail!("MapViewOfFile returned null");
         }
 
         // Zero, then stamp the producer-owned header fields.
@@ -123,15 +113,12 @@ pub fn capture_init() {
         info.magic.store(CAPTURE_MAGIC, Ordering::Release);
         info.version.store(CAPTURE_VERSION, Ordering::Release);
 
-        let frame_event = match CreateEventW(None, false, false, PCWSTR(event_name.as_ptr())) {
-            Ok(e) => e,
-            Err(_e) => {
-                crate::debug_print!("capture: CreateEventW failed: {_e}");
+        let frame_event = CreateEventW(None, false, false, PCWSTR(event_name.as_ptr()))
+            .context("CreateEventW failed")
+            .inspect_err(|_| {
                 let _ = UnmapViewOfFile(view);
                 let _ = CloseHandle(mapping);
-                return;
-            }
-        };
+            })?;
 
         INFO_PTR.store(view.Value as u64, Ordering::Release);
 
@@ -150,8 +137,19 @@ pub fn capture_init() {
             cached_h: 0,
             cached_format: 0,
         });
+        Ok(())
+    }
+}
 
-        crate::debug_print!("capture: initialized, pid {pid}");
+/// Create the PID-scoped named control block + frame event and map the control block.
+/// Best-effort & non-fatal: if anything fails, capture simply stays off and the existing
+/// frame-timing feature keeps working. Called from `attach()`.
+pub fn capture_init() {
+    let pid = unsafe { GetCurrentProcessId() };
+    crate::debug_print!("capture: initialization started for pid {pid}");
+    match unsafe { capture_init_inner(pid) } {
+        Ok(()) => crate::debug_print!("capture: initialized, pid {pid}"),
+        Err(_e) => crate::debug_print!("capture: {_e:#}"),
     }
 }
 
@@ -175,21 +173,18 @@ pub fn capture_on_swapchain(_swapchain: *mut c_void, device: Option<ID3D11Device
 
 /// Ensure a shared texture matching (`w`, `h`, `format`) exists on the real device, then publish
 /// dims/format in the control block. Currently holding the state lock.
-fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) {
+fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) -> anyhow::Result<()> {
     if let Some(_tex) = c.shared_tex.as_ref()
         && c.cached_w == w
         && c.cached_h == h
         && c.cached_format == format
     {
-        return;
+        return Ok(());
     }
 
     c.release_shared();
 
-    let Some(device) = c.device.as_ref() else {
-        crate::debug_print!("capture: shared texture creation deferred because no D3D11 device is available");
-        return;
-    };
+    let device = c.device.as_ref().context("no D3D11 device available")?;
 
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
@@ -204,33 +199,14 @@ fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) {
         MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32,
     };
     let mut tex: Option<ID3D11Texture2D> = None;
-    if unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.is_err() {
-        crate::debug_print!("capture: CreateTexture2D failed");
-        return;
-    }
-    let Some(tex) = tex else {
-        crate::debug_print!("capture: CreateTexture2D succeeded without returning a texture");
-        return;
-    };
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.context("CreateTexture2D failed")?;
+    let tex = tex.context("CreateTexture2D returned null texture")?;
 
     // Publish a name so the OBS process can open it by name (raw handles never cross processes).
     let tex_name = wide_str(format!("GlorpCaptureTex_{}", c.pid));
-    let res: IDXGIResource1 = match tex.cast() {
-        Ok(r) => r,
-        Err(_error) => {
-            crate::debug_print!("capture: texture cast to IDXGIResource1 failed: {_error}");
-            return;
-        }
-    };
-    match unsafe { res.CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR(tex_name.as_ptr())) } {
-        Ok(h) => {
-            c.shared_handle = Some(h.0 as usize);
-        }
-        Err(_e) => {
-            crate::debug_print!("capture: CreateSharedHandle failed: {_e}");
-            return;
-        }
-    }
+    let res: IDXGIResource1 = tex.cast().context("texture cast to IDXGIResource1 failed")?;
+    let shared_handle = unsafe { res.CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR(tex_name.as_ptr())) }.context("CreateSharedHandle failed")?;
+    c.shared_handle = Some(shared_handle.0 as usize);
 
     c.shared_tex = Some(tex);
     c.cached_w = w;
@@ -247,6 +223,7 @@ fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) {
         info.height.store(h, Ordering::Release);
         info.format.store(format, Ordering::Release);
     }
+    Ok(())
 }
 
 /// Called from `present_hk` (after the original present, so the buffer is stable). Gated on
@@ -309,8 +286,11 @@ pub fn capture_on_present(swapchain: *mut c_void) {
 
         // Ensure the dedicated shared texture exists / matches current dims & format. Called
         // before taking any field borrow so it may take the whole `&mut Capture`.
-        if c.shared_tex.is_none() || c.cached_w != w || c.cached_h != h || c.cached_format != fmt {
-            ensure_shared_tex(c, w, h, fmt);
+        if (c.shared_tex.is_none() || c.cached_w != w || c.cached_h != h || c.cached_format != fmt)
+            && let Err(_e) = ensure_shared_tex(c, w, h, fmt)
+        {
+            crate::debug_print!("capture: shared texture setup skipped: {_e:#}");
+            return;
         }
 
         let Some(device) = c.device.as_ref() else { return };

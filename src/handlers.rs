@@ -28,38 +28,32 @@ enum ClientMessage {
     Ping,
 }
 
-pub fn post_json<T: serde::Serialize>(webview: &ICoreWebView2, payload: &T) {
-    if let Ok(json) = serde_json::to_string(payload) {
-        unsafe {
-            webview.PostWebMessageAsJson(PCWSTR(utils::create_utf_string(json).as_ptr())).ok();
-        }
+pub fn post_json<T: serde::Serialize>(webview: &ICoreWebView2, payload: &T) -> anyhow::Result<()> {
+    let json = serde_json::to_string(payload)?;
+    unsafe {
+        webview.PostWebMessageAsJson(PCWSTR(utils::create_utf_string(json).as_ptr()))?;
     }
+    Ok(())
 }
 
-pub fn set_permission_requested_handler(webview: &ICoreWebView2, token: &mut i64) {
+pub fn set_permission_requested_handler(webview: &ICoreWebView2, token: &mut i64) -> anyhow::Result<()> {
     let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args: Option<ICoreWebView2PermissionRequestedEventArgs>| {
         if let Some(args) = args {
-            unsafe {
-                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW).ok();
-            }
+            unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)? };
         }
         Ok(())
     }));
-    unsafe {
-        webview.add_PermissionRequested(&handler, token).ok();
-    }
+    unsafe { webview.add_PermissionRequested(&handler, token)? };
+    Ok(())
 }
 
-pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWebView2Environment, token: &mut i64) {
+pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWebView2Environment, token: &mut i64) -> anyhow::Result<()> {
     let env_clone = env.clone();
     let swaps = if config("swapper", true) {
-        match modules::swapper::load(webview) {
-            Ok(swaps) => swaps,
-            Err(e) => {
-                eprintln!("failed to load swapper: {e:#}");
-                std::collections::HashMap::new()
-            }
-        }
+        modules::swapper::load(webview).unwrap_or_else(|e| {
+            eprintln!("failed to load swapper: {e:#}");
+            std::collections::HashMap::new()
+        })
     } else {
         std::collections::HashMap::new()
     };
@@ -76,9 +70,7 @@ pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWe
         if uri.contains("krunker.io") {
             if uri.contains("game-info") || uri.contains("lobby-ranked") {
                 if let Some(webview) = webview {
-                    unsafe {
-                        webview.PostWebMessageAsJson(w!("{\"type\":\"game-updated\"}")).ok();
-                    }
+                    unsafe { webview.PostWebMessageAsJson(w!("{\"type\":\"game-updated\"}"))? };
                 }
                 return Ok(());
             }
@@ -100,12 +92,11 @@ pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWe
         Ok(())
     }));
 
-    unsafe {
-        webview.add_WebResourceRequested(&handler, token).ok();
-    }
+    unsafe { webview.add_WebResourceRequested(&handler, token)? };
+    Ok(())
 }
 
-pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebView2Environment, token: &mut i64) {
+pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebView2Environment, token: &mut i64) -> anyhow::Result<()> {
     let env_clone = env.clone();
     let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else {
@@ -115,8 +106,8 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
         let mut has_position: BOOL = false.into();
         let mut has_size: BOOL = false.into();
         unsafe {
-            _ = features.HasPosition(&mut has_position);
-            _ = features.HasSize(&mut has_size);
+            features.HasPosition(&mut has_position)?;
+            features.HasSize(&mut has_size)?;
         };
         let mut window_state = None;
         if has_position.as_bool() && has_size.as_bool() {
@@ -125,10 +116,10 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
             let mut width = 0;
             let mut height = 0;
             unsafe {
-                _ = features.Left(&mut left);
-                _ = features.Top(&mut top);
-                _ = features.Width(&mut width);
-                _ = features.Height(&mut height);
+                features.Left(&mut left)?;
+                features.Top(&mut top)?;
+                features.Width(&mut width)?;
+                features.Height(&mut height)?;
             };
 
             window_state = Some(window::WindowState {
@@ -150,7 +141,7 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
             Ok(res) => res,
             Err(e) => {
                 eprintln!("failed to create popup window: {e:#}");
-                unsafe { deferral.Complete().ok() };
+                let _ = unsafe { deferral.Complete() };
                 return Ok(());
             }
         };
@@ -175,38 +166,38 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
                 unsafe {
                     args.take().SetNewWindow(&webview)?;
                 }
-                set_handlers(&webview, &env_for_handler);
+                set_handlers(&webview, &env_for_handler)?;
                 Ok(())
             })();
 
             if let Err(e) = res {
                 eprintln!("failed to initialize popup webview: {e:#}");
             }
-            unsafe {
-                deferral.take().Complete().ok();
-            }
+            let _ = unsafe { deferral.take().Complete() };
         });
 
         Ok(())
     }));
 
-    unsafe {
-        webview.add_NewWindowRequested(&handler, token).ok();
-    }
+    unsafe { webview.add_NewWindowRequested(&handler, token)? };
+    Ok(())
 }
 
-pub fn set_handlers<T: utils::EnvironmentRef>(webview: &ICoreWebView2, env_wrapper: &T) {
+pub fn set_handlers<T: utils::EnvironmentRef>(webview: &ICoreWebView2, env_wrapper: &T) -> anyhow::Result<()> {
     let env: &ICoreWebView2Environment = env_wrapper.env_ref();
     let mut token = 0i64;
 
-    set_permission_requested_handler(webview, &mut token);
+    set_permission_requested_handler(webview, &mut token)?;
 
-    if config("blocklist", true) {
-        modules::blocklist::load(webview);
+    if config("blocklist", true)
+        && let Err(e) = modules::blocklist::load(webview)
+    {
+        eprintln!("failed to load blocklist: {e:#}");
     }
 
-    set_web_resource_requested_handler(webview, env, &mut token);
-    set_new_window_requested_handler(webview, env, &mut token);
+    set_web_resource_requested_handler(webview, env, &mut token)?;
+    set_new_window_requested_handler(webview, env, &mut token)?;
+    Ok(())
 }
 
 pub fn send_info(webview: &ICoreWebView2) -> anyhow::Result<()> {
@@ -269,61 +260,49 @@ pub fn handle_web_message(
             utils::set_config(&setting, value);
         }
         ClientMessage::ObsPlugin { value } => {
-            modules::obs::set_plugin_installed(webview, value);
+            modules::obs::set_plugin_installed(webview, value)?;
             if !value {
                 utils::set_config("obsCapturePlugin", false);
             }
         }
-        ClientMessage::GetInfo => {
-            send_info(webview)?;
-        }
+        ClientMessage::GetInfo => send_info(webview)?,
         ClientMessage::Drag { value } => {
             const ENABLED: usize = 2;
             const DISABLED: usize = 0;
             unsafe {
-                PostMessageW(main_window.widget_wnd, WM_USER, WPARAM(if value { DISABLED } else { ENABLED }), LPARAM(0)).ok();
+                PostMessageW(main_window.widget_wnd, WM_USER, WPARAM(if value { DISABLED } else { ENABLED }), LPARAM(0))?;
             }
         }
         ClientMessage::Throttle { status } => {
             let setting = if status == "game" { "throttle" } else { "inMenuThrottle" };
-            utils::set_cpu_throttling(webview, config(setting, 1.0));
+            utils::set_cpu_throttling(webview, config(setting, 1.0))?;
         }
-        ClientMessage::Close => unsafe {
-            PostQuitMessage(0);
-        },
+        ClientMessage::Close => unsafe { PostQuitMessage(0) },
         ClientMessage::ClearCache => {
             // keep dedupe cache in sync
-            utils::set_cpu_throttling(webview, 1.0);
+            utils::set_cpu_throttling(webview, 1.0)?;
             unsafe {
-                webview.CallDevToolsProtocolMethod(w!("Network.clearBrowserCache"), w!("{}"), None).ok();
-                webview
-                    .CallDevToolsProtocolMethod(w!("Storage.clearDataForOrigin"), w!("{\"origin\": \"*\", \"storageTypes\": \"all\"}"), None)
-                    .ok();
-                webview.Reload().ok();
+                webview.CallDevToolsProtocolMethod(w!("Network.clearBrowserCache"), w!("{}"), None)?;
+                webview.CallDevToolsProtocolMethod(w!("Storage.clearDataForOrigin"), w!("{\"origin\": \"*\", \"storageTypes\": \"all\"}"), None)?;
+                webview.Reload()?;
             }
         }
-        ClientMessage::Open { target } => {
-            open_documents_subpath(&target)?;
-        }
+        ClientMessage::Open { target } => open_documents_subpath(&target)?,
         ClientMessage::RpcUpdate { mode, map } => {
             let state = format!("{mode} on {map}");
             if let Some(client) = &mut *discord_client.lock().unwrap() {
                 let activity = activity::Activity::new().details("Krunker").state(&state).assets(activity::Assets::new());
-                if let Err(e) = client.set_activity(activity) {
-                    eprintln!("Failed to set rpc activity: {}", e);
-                }
+                client.set_activity(activity).map_err(|e| anyhow::anyhow!("discord rpc error: {e}"))?;
             }
         }
         ClientMessage::ToggleRboost { value } => {
             const ENABLED: usize = 1;
             const DISABLED: usize = 3;
             unsafe {
-                PostMessageW(main_window.widget_wnd, WM_USER, WPARAM(if value { ENABLED } else { DISABLED }), LPARAM(0)).ok();
+                PostMessageW(main_window.widget_wnd, WM_USER, WPARAM(if value { ENABLED } else { DISABLED }), LPARAM(0))?;
             }
         }
-        ClientMessage::Ping => {
-            modules::ping::ping(main_window.hwnd);
-        }
+        ClientMessage::Ping => modules::ping::ping(main_window.hwnd)?,
     }
 
     Ok(())

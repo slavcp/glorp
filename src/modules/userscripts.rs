@@ -37,19 +37,17 @@ pub fn load(webview: &ICoreWebView2, social: bool) -> anyhow::Result<()> {
         scripts_dir.push("social");
     }
 
-    if let Ok(entries) = fs::read_dir(&scripts_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("js")) {
-                continue;
-            }
+    for entry in fs::read_dir(&scripts_dir).with_context(|| format!("failed to read {}", scripts_dir.display()))? {
+        let path = entry?.path();
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("js")) {
+            continue;
+        }
 
-            let content = fs::read_to_string(&path).with_context(|| format!("failed to read userscript {}", path.display()))?;
-            let parsed = parse(content);
+        let content = fs::read_to_string(&path).with_context(|| format!("failed to read userscript {}", path.display()))?;
+        let parsed = parse(content);
 
-            unsafe {
-                webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(parsed).as_ptr()), None)?;
-            }
+        unsafe {
+            webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(parsed).as_ptr()), None)?;
         }
     }
 

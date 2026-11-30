@@ -1,3 +1,4 @@
+use anyhow::Context;
 pub use glorp_common::debug_print;
 use glorp_common::{FRAME_TIMING_NAME, SharedTimingState};
 use minhook::MinHook;
@@ -26,7 +27,7 @@ use windows::Win32::{
         Threading::*,
     },
 };
-use windows::core::*;
+use windows::core::{BOOL, HRESULT, Interface, PCWSTR, w};
 
 mod capture;
 
@@ -41,7 +42,7 @@ struct SendHandle(pub HANDLE);
 unsafe impl Send for SendHandle {}
 unsafe impl Sync for SendHandle {}
 
-fn get_idxgi() -> Result<(IDXGIFactory2, IDXGISwapChain1)> {
+fn get_idxgi() -> anyhow::Result<(IDXGIFactory2, IDXGISwapChain1)> {
     unsafe {
         // make a dummy factory and dummy swap chain for the vtable
         let mut device: Option<ID3D11Device> = None;
@@ -58,7 +59,7 @@ fn get_idxgi() -> Result<(IDXGIFactory2, IDXGISwapChain1)> {
             None,
         )?;
 
-        let device = device.unwrap();
+        let device = device.context("D3D11CreateDevice returned null device")?;
 
         let dxgi_device: IDXGIDevice = device.cast()?;
         let dxgi_adapter: IDXGIAdapter = dxgi_device.GetAdapter()?;
@@ -98,36 +99,21 @@ static MISSING_TIMING_MAPPING_LOGGED: AtomicBool = AtomicBool::new(false);
 static GLOBAL_LIMIT_CLOCK: LazyLock<RwLock<Option<std::time::Instant>>> = LazyLock::new(|| RwLock::new(None));
 static MAIN_SWAPCHAIN_CREATED: AtomicBool = AtomicBool::new(false);
 
-fn attach(module: HMODULE) {
-    debug_print!("render: attach started, pid={}", unsafe { GetCurrentProcessId() });
+unsafe fn install_hooks() -> anyhow::Result<()> {
     unsafe {
         debug_print!("render: creating dummy D3D11 objects for hook discovery");
-        let (factory, swap_chain) = match get_idxgi() {
-            Ok(objects) => objects,
-            Err(_e) => {
-                debug_print!("Failed to get factory and swap chain: {:?}, unloading", _e);
-                FreeLibraryAndExitThread(module, 0);
-            }
-        };
+        let (factory, swap_chain) = get_idxgi().context("failed to create dummy D3D11 objects")?;
 
         let create_swapchain_target = factory.vtable().CreateSwapChainForComposition as *mut c_void;
-        let original_create_swapchain = match MinHook::create_hook(create_swapchain_target, create_swapchain_hk as *mut c_void) {
-            Ok(trampoline) => trampoline,
-            Err(_e) => {
-                debug_print!("render: CreateSwapChainForComposition hook failed: {_e:?}, unloading");
-                FreeLibraryAndExitThread(module, 0);
-            }
-        };
+        let original_create_swapchain = MinHook::create_hook(create_swapchain_target, create_swapchain_hk as *mut c_void)
+            .map_err(|e| anyhow::anyhow!("CreateSwapChainForComposition hook failed: {e:?}"))?;
         debug_print!("render: swap-chain hook created, trampoline={original_create_swapchain:p}");
 
-        let original_present = match MinHook::create_hook(swap_chain.vtable().Present1 as *mut c_void, present_hk as *mut c_void) {
-            Ok(trampoline) => trampoline,
-            Err(_e) => {
-                debug_print!("render: Present1 hook failed: {_e:?}, unloading");
+        let original_present = MinHook::create_hook(swap_chain.vtable().Present1 as *mut c_void, present_hk as *mut c_void)
+            .map_err(|e| anyhow::anyhow!("Present1 hook failed: {e:?}"))
+            .inspect_err(|_| {
                 let _ = MinHook::remove_hook(create_swapchain_target);
-                FreeLibraryAndExitThread(module, 0);
-            }
-        };
+            })?;
         debug_print!("render: Present1 hook created, trampoline={original_present:p}");
 
         #[allow(clippy::missing_transmute_annotations)]
@@ -150,12 +136,19 @@ fn attach(module: HMODULE) {
             }
         }
 
-        match MinHook::enable_all_hooks() {
-            Ok(()) => debug_print!("render: all MinHook hooks enabled"),
-            Err(_error) => debug_print!("render: cannot enable hooks: {_error:?}"),
-        }
-        debug_print!("render: attach completed");
+        MinHook::enable_all_hooks().map_err(|e| anyhow::anyhow!("cannot enable hooks: {e:?}"))?;
+        debug_print!("render: all MinHook hooks enabled");
+        Ok(())
     }
+}
+
+fn attach(module: HMODULE) {
+    debug_print!("render: attach started, pid={}", unsafe { GetCurrentProcessId() });
+    if let Err(_e) = unsafe { install_hooks() } {
+        debug_print!("render: {_e:#}, unloading");
+        unsafe { FreeLibraryAndExitThread(module, 0) };
+    }
+    debug_print!("render: attach completed");
 }
 
 unsafe extern "system" fn create_swapchain_hk(

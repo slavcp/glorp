@@ -80,7 +80,7 @@ impl Window {
         Ok(window)
     }
 
-    pub fn toggle_fullscreen(&mut self) {
+    pub fn toggle_fullscreen(&mut self) -> anyhow::Result<()> {
         unsafe {
             if self.state.fullscreen {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_VISIBLE.0 | WS_OVERLAPPEDWINDOW.0) as _);
@@ -93,11 +93,10 @@ impl Window {
                     self.state.position.right - self.state.position.left,
                     self.state.position.bottom - self.state.position.top,
                     SWP_NOZORDER | SWP_FRAMECHANGED,
-                )
-                .ok();
+                )?;
             } else {
                 let mut rect = RECT::default();
-                GetWindowRect(self.hwnd, &mut rect).ok();
+                GetWindowRect(self.hwnd, &mut rect)?;
                 self.state.position = Position::from(rect);
 
                 let h_monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
@@ -119,20 +118,20 @@ impl Window {
                     monitor_info.rcMonitor.right - monitor_info.rcMonitor.left,
                     monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top,
                     SWP_NOZORDER | SWP_FRAMECHANGED,
-                )
-                .ok();
+                )?;
             }
             self.state.fullscreen = !self.state.fullscreen;
         }
+        Ok(())
     }
 
-    pub fn handle_accelerator_key(&mut self, key: u16) {
+    pub fn handle_accelerator_key(&mut self, key: u16) -> anyhow::Result<()> {
         match VIRTUAL_KEY(key) {
             VK_F4 | VK_F6 => {
-                utils::set_cpu_throttling(&self.webview, 1.0);
+                utils::set_cpu_throttling(&self.webview, 1.0)?;
                 unsafe {
                     let mut raw_uri = PWSTR::null();
-                    self.webview.Source(&mut raw_uri).ok();
+                    self.webview.Source(&mut raw_uri)?;
 
                     let current_url = take_pwstr(raw_uri);
 
@@ -144,28 +143,25 @@ impl Window {
                         .unwrap_or_else(|| "https://krunker.io/".to_string());
 
                     let navigate_uri = HSTRING::from(&target_url);
-                    self.webview.Navigate(&navigate_uri).ok();
+                    self.webview.Navigate(&navigate_uri)?;
 
                     // wparam = 0 (unlocked)
-                    PostMessageW(self.widget_wnd, WM_USER, WPARAM(0), LPARAM(0)).ok();
+                    PostMessageW(self.widget_wnd, WM_USER, WPARAM(0), LPARAM(0))?;
                 }
             }
             VK_F5 => {
-                utils::set_cpu_throttling(&self.webview, 1.0);
+                utils::set_cpu_throttling(&self.webview, 1.0)?;
                 unsafe {
-                    self.webview.Reload().ok();
+                    self.webview.Reload()?;
                     // wparam = 0 (unlocked)
-                    PostMessageW(self.widget_wnd, WM_USER, WPARAM(0), LPARAM(0)).ok();
+                    PostMessageW(self.widget_wnd, WM_USER, WPARAM(0), LPARAM(0))?;
                 }
             }
-            VK_F11 => {
-                self.toggle_fullscreen();
-            }
-            VK_F12 => unsafe {
-                self.webview.OpenDevToolsWindow().ok();
-            },
+            VK_F11 => self.toggle_fullscreen()?,
+            VK_F12 => unsafe { self.webview.OpenDevToolsWindow()? },
             _ => {}
         }
+        Ok(())
     }
 }
 
@@ -305,35 +301,34 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
 
 pub fn create_core_webview2_controller_async<F>(hwnd: HWND, env: ICoreWebView2Environment, state: WindowState, callback: F)
 where
-    F: FnOnce(std::result::Result<ICoreWebView2Controller, Error>) + Send + 'static,
+    F: FnOnce(anyhow::Result<ICoreWebView2Controller>) + Send + 'static,
 {
     let env_ = env.clone();
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |error, controller| {
-        if let Err(err) = error {
-            callback(Err(err.into()));
-            return Ok(());
-        }
-        if let Some(controller) = controller {
-            unsafe {
-                let webview = controller.CoreWebView2()?;
-                let mut rect = RECT::default();
-                GetClientRect(hwnd, &mut rect).ok();
-                controller.SetBounds(rect).ok();
-                let window = Box::new(Window {
-                    hwnd,
-                    env: env_,
-                    controller: controller.clone(),
-                    webview: webview.clone(),
-                    state,
-                    widget_wnd: None,
-                    is_subwindow: true,
-                });
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(window) as isize);
-            }
-            callback(Ok(controller));
-        } else {
-            callback(Err(Error::WindowsError(E_POINTER.into())));
-        }
+        let res = match error {
+            Err(err) => Err(err.into()),
+            Ok(()) => match controller {
+                Some(controller) => unsafe {
+                    let webview = controller.CoreWebView2()?;
+                    let mut rect = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rect);
+                    let _ = controller.SetBounds(rect);
+                    let window = Box::new(Window {
+                        hwnd,
+                        env: env_,
+                        controller: controller.clone(),
+                        webview,
+                        state,
+                        widget_wnd: None,
+                        is_subwindow: true,
+                    });
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(window) as isize);
+                    Ok(controller)
+                },
+                None => Err(anyhow::anyhow!("missing webview2 controller")),
+            },
+        };
+        callback(res);
         Ok(())
     }));
 
@@ -375,7 +370,7 @@ pub fn create_webview2(
                 Box::new(move |error_code, env| {
                     error_code?;
                     let env = env.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-                    etx.send(env).ok();
+                    let _ = etx.send(env);
                     Ok(())
                 }),
             )
@@ -389,15 +384,15 @@ pub fn create_webview2(
             let (tx, rx) = sync::mpsc::channel();
 
             CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
-                Box::new(move |handler| env.CreateCoreWebView2Controller(hwnd, &handler).map_err(webview2_com::Error::WindowsError)),
+                Box::new(move |handler| env.CreateCoreWebView2Controller(hwnd, &handler).map_err(Error::WindowsError)),
                 Box::new(move |error, controller| {
                     error?;
                     let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
                     let mut rect = RECT::default();
-                    GetClientRect(hwnd, &mut rect).ok();
-                    controller.SetBounds(rect).ok();
+                    let _ = GetClientRect(hwnd, &mut rect);
+                    let _ = controller.SetBounds(rect);
 
-                    tx.send(controller).ok();
+                    let _ = tx.send(controller);
                     Ok(())
                 }),
             )
@@ -407,7 +402,7 @@ pub fn create_webview2(
                 let arg_present = env::args().any(|arg| arg == "crash");
 
                 if !arg_present && let Ok(current_exe) = env::current_exe() {
-                    process::Command::new(current_exe).arg("crash").spawn().ok();
+                    let _ = process::Command::new(current_exe).arg("crash").spawn();
                 }
 
                 process::exit(0);
@@ -426,30 +421,29 @@ pub fn set_wv_settings(webview: &ICoreWebView2, controller: &ICoreWebView2Contro
     unsafe {
         let controller = controller.cast::<ICoreWebView2Controller4>()?;
 
-        controller.SetAllowExternalDrop(false).ok();
-        controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 }).ok();
+        controller.SetAllowExternalDrop(false)?;
+        controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 })?;
         let webview2_settings = webview.Settings()?.cast::<ICoreWebView2Settings9>()?;
 
-        let _ = webview2_settings.SetIsReputationCheckingRequired(false);
-        let _ = webview2_settings.SetIsSwipeNavigationEnabled(false);
-        let _ = webview2_settings.SetIsPinchZoomEnabled(false);
-        let _ = webview2_settings.SetIsPasswordAutosaveEnabled(false);
-        let _ = webview2_settings.SetIsGeneralAutofillEnabled(false);
-        let _ = webview2_settings.SetAreBrowserAcceleratorKeysEnabled(false);
-        let _ = webview2_settings.SetAreDefaultContextMenusEnabled(false);
-        let _ = webview2_settings.SetIsZoomControlEnabled(false);
-        let _ = webview2_settings.SetUserAgent(w!("Electron"));
+        webview2_settings.SetIsReputationCheckingRequired(false)?;
+        webview2_settings.SetIsSwipeNavigationEnabled(false)?;
+        webview2_settings.SetIsPinchZoomEnabled(false)?;
+        webview2_settings.SetIsPasswordAutosaveEnabled(false)?;
+        webview2_settings.SetIsGeneralAutofillEnabled(false)?;
+        webview2_settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        webview2_settings.SetAreDefaultContextMenusEnabled(false)?;
+        webview2_settings.SetIsZoomControlEnabled(false)?;
+        webview2_settings.SetUserAgent(w!("Electron"))?;
     }
     Ok(())
 }
 
-unsafe fn send_copydata_args(webview: &ICoreWebView2, lparam: LPARAM) {
+unsafe fn send_copydata_args(webview: &ICoreWebView2, lparam: LPARAM) -> anyhow::Result<()> {
     unsafe {
         let cds = &*(lparam.0 as *const COPYDATASTRUCT);
         let data = slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
-        if let Ok(args) = std::str::from_utf8(data) {
-            handlers::post_json(webview, &serde_json::json!({ "args": args }));
-        }
+        let args = std::str::from_utf8(data)?;
+        handlers::post_json(webview, &serde_json::json!({ "args": args }))
     }
 }
 
@@ -469,7 +463,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         match msg {
             WM_SETFOCUS => {
                 if let Ok(child) = GetWindow(hwnd, GW_CHILD) {
-                    SetFocus(Some(child)).ok();
+                    let _ = SetFocus(Some(child));
                 }
             }
             WM_SIZE => {
@@ -479,32 +473,40 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     right: utils::LOWORD(lparam.0 as usize) as i32,
                     bottom: utils::HIWORD(lparam.0 as usize) as i32,
                 };
-                window.controller.SetBounds(bounds).ok();
+                let _ = window.controller.SetBounds(bounds);
             }
             WM_MOUSEWHEEL if !window.is_subwindow => {
                 let delta = (utils::HIWORD(wparam.0) as i16) as i32;
                 let scroll_amount = delta as f32 / WHEEL_DELTA as f32;
-                handlers::post_json(&window.webview, &serde_json::json!({ "mouseWheel": scroll_amount }));
+                let _ = handlers::post_json(&window.webview, &serde_json::json!({ "mouseWheel": scroll_amount }));
             }
             crate::constants::WM_PING_RESULT if !window.is_subwindow => {
-                handlers::post_json(&window.webview, &serde_json::json!({ "pingInfo": wparam.0 }));
+                let _ = handlers::post_json(&window.webview, &serde_json::json!({ "pingInfo": wparam.0 }));
             }
             WM_COPYDATA => {
                 if !window.is_subwindow {
-                    send_copydata_args(&window.webview, lparam);
-                } else if WINDOW_COUNT.load(Ordering::SeqCst) == 1
-                    && let Ok(new_window) = create_main_window(Some(window.env.clone()))
-                {
-                    send_copydata_args(&new_window.webview, lparam);
+                    if let Err(e) = send_copydata_args(&window.webview, lparam) {
+                        eprintln!("failed to forward launch args: {e:#}");
+                    }
+                } else if WINDOW_COUNT.load(Ordering::SeqCst) == 1 {
+                    match create_main_window(Some(window.env.clone())) {
+                        Ok(new_window) => {
+                            if let Err(e) = send_copydata_args(&new_window.webview, lparam) {
+                                eprintln!("failed to forward launch args: {e:#}");
+                            }
+                        }
+                        Err(e) => eprintln!("failed to recreate main window: {e:#}"),
+                    }
                 }
             }
             WM_DESTROY => {
-                window.controller.Close().ok();
+                let _ = window.controller.Close();
 
                 if !window.is_subwindow {
                     let mut rect = RECT::default();
-                    GetWindowRect(hwnd, &mut rect).ok();
-                    window.state.position = Position::from(rect);
+                    if GetWindowRect(hwnd, &mut rect).is_ok() {
+                        window.state.position = Position::from(rect);
+                    }
                     let styles = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
                     window.state.fullscreen = (styles & WS_OVERLAPPEDWINDOW.0) == 0;
                     utils::set_config("lastPosition", window.state);

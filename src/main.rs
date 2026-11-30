@@ -34,7 +34,7 @@ static JS_VERSION: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new("0.0.0"
 static SCRIPT_ID: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
 fn run() -> anyhow::Result<()> {
-    if modules::obs::handle_cli_flags() {
+    if modules::obs::handle_cli_flags()? {
         return Ok(());
     }
 
@@ -49,9 +49,7 @@ fn run() -> anyhow::Result<()> {
         }
     }
 
-    if let Err(e) = app::init_fs() {
-        eprintln!("failed to set all the files in place: {e:#}");
-    }
+    app::init_fs()?;
 
     let window = app::create_main_window(None)?;
     let (_tx, rx) = sync::mpsc::channel::<String>();
@@ -69,7 +67,7 @@ fn run() -> anyhow::Result<()> {
                     Ok(Some(new_js)) => {
                         _tx.send(new_js).ok();
                         unsafe {
-                            PostThreadMessageW(main_thread_id, constants::WM_MINOR_UPDATE_READY, WPARAM(0), LPARAM(0)).ok();
+                            let _ = PostThreadMessageW(main_thread_id, constants::WM_MINOR_UPDATE_READY, WPARAM(0), LPARAM(0));
                         }
                     }
                     Ok(None) => {}
@@ -100,8 +98,8 @@ fn run() -> anyhow::Result<()> {
             let new_script_str = utils::create_utf_string(js_content);
 
             unsafe {
-                window.webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(old_script_str.as_ptr())).ok();
-                window.webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(new_script_str.as_ptr()), None).ok();
+                let _ = window.webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(old_script_str.as_ptr()));
+                let _ = window.webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(new_script_str.as_ptr()), None);
             }
         }
 
@@ -115,13 +113,7 @@ fn run() -> anyhow::Result<()> {
 
                 if fps > 0 && last_render_stats != Some(current) {
                     last_render_stats = Some(current);
-
-                    let payload = format!("{{\"fpsInfo\":{}}}", fps);
-                    let payload_str = utils::create_utf_string(payload);
-
-                    unsafe {
-                        window.webview.PostWebMessageAsJson(PCWSTR(payload_str.as_ptr())).ok();
-                    }
+                    let _ = handlers::post_json(&window.webview, &serde_json::json!({ "fpsInfo": fps }));
                 }
             }
         }
@@ -131,9 +123,7 @@ fn run() -> anyhow::Result<()> {
         }
     }
 
-    if let Err(e) = utils::save_config() {
-        eprintln!("failed to save config: {e:#}");
-    }
+    utils::save_config()?;
     Ok(())
 }
 

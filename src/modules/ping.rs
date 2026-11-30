@@ -21,21 +21,24 @@ static PING_SENDER: LazyLock<Sender<isize>> = LazyLock::new(|| {
     thread::spawn(move || {
         while let Ok(raw_hwnd) = rx.recv() {
             let addr = *LAST_CONNECTED_LOBBY.lock().unwrap();
-            let result = ping_rs::send_ping(
+            if let Ok(reply) = ping_rs::send_ping(
                 &addr,
                 time::Duration::from_secs(1),
                 Default::default(),
                 Some(&ping_rs::PingOptions { ttl: 128, dont_fragment: true }),
-            );
-            if let Ok(reply) = result {
+            ) {
                 unsafe {
-                    PostMessageW(Some(HWND(raw_hwnd as *mut _)), constants::WM_PING_RESULT, WPARAM(reply.rtt as usize), LPARAM(0)).ok();
+                    let _ = PostMessageW(Some(HWND(raw_hwnd as *mut _)), constants::WM_PING_RESULT, WPARAM(reply.rtt as usize), LPARAM(0));
                 }
             }
         }
     });
     tx
 });
+
+fn lookup_first_ip(host: &str) -> anyhow::Result<IpAddr> {
+    dns_lookup::lookup_host(host)?.next().with_context(|| format!("no addresses resolved for {host}"))
+}
 
 fn resolve_lobby_host(params: &str) -> anyhow::Result<()> {
     let json = serde_json::from_str::<serde_json::Value>(params).context("failed to parse DevTools event JSON")?;
@@ -56,13 +59,9 @@ fn resolve_lobby_host(params: &str) -> anyhow::Result<()> {
         return Ok(());
     };
 
-    thread::spawn(move || match dns_lookup::lookup_host(&host) {
-        Ok(resolved_ips) => {
-            if let Some(ip) = resolved_ips.into_iter().next() {
-                *LAST_CONNECTED_LOBBY.lock().unwrap() = ip;
-            }
-        }
-        Err(e) => eprintln!("failed to resolve lobby host {host}: {e}"),
+    thread::spawn(move || match lookup_first_ip(&host) {
+        Ok(ip) => *LAST_CONNECTED_LOBBY.lock().unwrap() = ip,
+        Err(e) => eprintln!("failed to resolve lobby host {host}: {e:#}"),
     });
     Ok(())
 }
@@ -92,6 +91,7 @@ pub fn load(window: &ICoreWebView2) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn ping(hwnd: HWND) {
-    PING_SENDER.send(hwnd.0 as isize).ok();
+pub fn ping(hwnd: HWND) -> anyhow::Result<()> {
+    PING_SENDER.send(hwnd.0 as isize).context("ping worker channel closed")?;
+    Ok(())
 }

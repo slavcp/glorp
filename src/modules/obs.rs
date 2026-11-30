@@ -1,4 +1,4 @@
-use crate::utils;
+use crate::{handlers, utils};
 use anyhow::Context;
 use glorp_common::debug_print;
 use std::{fs, io, path::PathBuf};
@@ -40,7 +40,7 @@ pub fn run_plugin_operation(install: bool) -> anyhow::Result<String> {
     }
 }
 
-pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) {
+pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) -> anyhow::Result<()> {
     let (ok, message) = match run_plugin_operation(install) {
         Ok(msg) => (true, msg),
         Err(e)
@@ -69,24 +69,17 @@ pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) {
 
     debug_print!("{}", &message);
 
-    let payload = serde_json::json!({ "type": "obs-plugin", "ok": ok, "message": message });
-    if let Ok(json) = serde_json::to_string(&payload) {
-        unsafe {
-            webview.PostWebMessageAsJson(PCWSTR(utils::create_utf_string(json).as_ptr())).ok();
-        }
-    }
+    handlers::post_json(webview, &serde_json::json!({ "type": "obs-plugin", "ok": ok, "message": message }))
 }
 
-pub fn handle_cli_flags() -> bool {
+pub fn handle_cli_flags() -> anyhow::Result<bool> {
     let install = std::env::args().any(|arg| arg == "--install-obs-plugin");
     let uninstall = std::env::args().any(|arg| arg == "--uninstall-obs-plugin");
 
     if install || uninstall {
-        if let Err(_error) = run_plugin_operation(install) {
-            debug_print!("elevated OBS plugin operation failed: {_error:?}");
-        }
-        return true;
+        run_plugin_operation(install)?;
+        return Ok(true);
     }
 
-    false
+    Ok(false)
 }

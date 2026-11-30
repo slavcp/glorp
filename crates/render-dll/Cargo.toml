@@ -8,6 +8,7 @@ name = "render"
 crate-type = ["cdylib"]
 
 [dependencies]
+anyhow = "1.0"
 glorp-common = { path = "../glorp-common" }
 windows = { version = "0.62.2", features = [
 	"Win32_Graphics_Direct3D",
