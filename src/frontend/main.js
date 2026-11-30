@@ -1,8 +1,17 @@
 import styles from "./components/base.css";
 import "./utils.js";
 
+const dispatchEvent = EventTarget.prototype.dispatchEvent;
+const wheelTargets = new Set();
+const handleMouseWheel = (deltaY) => {
+	if (!deltaY) return;
+	const wheelDeltaY = Math.sign(deltaY) * Math.max(1, Math.round(Math.abs(deltaY) * 120));
+	for (const target of wheelTargets) {
+		dispatchEvent.call(target, new WheelEvent("wheel", { deltaY, wheelDeltaY }));
+	}
+};
+
 let initialLoad = true;
-let handleMouseWheel;
 window.OffCliV = true;
 window.closeClient = () => window.chrome.webview.postMessage({ type: "close" });
 
@@ -17,7 +26,7 @@ window.glorp = new Promise((resolve) => {
 	window.chrome.webview.addEventListener("message", handler);
 	window.chrome.webview.postMessage({ type: "get-info" });
 }).then((data) => {
-	if (handleMouseWheel) data.handleMouseWheel = handleMouseWheel;
+	data.handleMouseWheel = handleMouseWheel;
 	window.glorp = data;
 	return data;
 });
@@ -33,20 +42,12 @@ document.addEventListener(
 		baseCSS.textContent = styles;
 		document.head.append(baseCSS);
 
-		hook(HTMLCanvasElement, "addEventListener", (args) => {
-			const [type, listener] = args;
-			if (type === "wheel") {
-				handleMouseWheel = (deltaY) => {
-					if (!deltaY) return;
-					const wheelDeltaY = Math.sign(deltaY) * Math.max(1, Math.round(Math.abs(deltaY) * 120));
-					listener(new WheelEvent("wheel", { deltaY, wheelDeltaY }));
-				};
-				window.glorp.handleMouseWheel = handleMouseWheel;
-			}
+		hook(HTMLCanvasElement, "addEventListener", function (args) {
+			if (args[0] === "wheel") wheelTargets.add(this);
 		});
 
 		window.chrome.webview.addEventListener("message", (event) => {
-			if (event.data?.mouseWheel !== undefined) handleMouseWheel?.(event.data.mouseWheel);
+			if (event.data?.mouseWheel !== undefined) handleMouseWheel(event.data.mouseWheel);
 		});
 
 		hook(HTMLCanvasElement, "requestPointerLock", function (args, original) {
