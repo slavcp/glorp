@@ -1,18 +1,26 @@
 window.hook = (target, method, wrapper) => {
-	const original = target.prototype[method];
-	target.prototype[method] = function (...args) {
-		const result = wrapper.call(this, args, original);
-		return result === undefined ? original.apply(this, args) : result;
+	const host = target.prototype ?? target;
+	const original = host?.[method];
+	if (typeof original !== "function") return;
+
+	host[method] = function (...args) {
+		if (wrapper.length < 2) {
+			wrapper.call(this, args);
+			return original.apply(this, args);
+		}
+		return wrapper.call(this, args, original);
 	};
 };
 
 window.waitForElement = (selector) => {
 	return new Promise((resolve) => {
-		if (document.querySelector(selector)) return resolve(document.querySelector(selector));
+		const existing = document.querySelector(selector);
+		if (existing) return resolve(existing);
 
 		const observer = new MutationObserver(() => {
-			if (document.querySelector(selector)) {
-				resolve(document.querySelector(selector));
+			const match = document.querySelector(selector);
+			if (match) {
+				resolve(match);
 				observer.disconnect();
 			}
 		});
@@ -20,9 +28,43 @@ window.waitForElement = (selector) => {
 	});
 };
 
-window.checkCompMode = () => {
-	if (document.querySelector(".cmpTmHed")) {
-		return true;
+window.checkCompMode = () => Boolean(document.querySelector(".cmpTmHed"));
+
+window.setStyle = (id, cssSource, enabled) => {
+	if (!enabled) {
+		document.getElementById(id)?.remove();
+		return;
 	}
-	return false;
+	if (document.getElementById(id)) return;
+
+	const apply = (css) => {
+		if (document.getElementById(id)) return;
+		const style = document.createElement("style");
+		style.id = id;
+		style.textContent = css;
+		document.head.append(style);
+	};
+
+	if (typeof cssSource === "function") cssSource().then((m) => apply(m.default));
+	else apply(cssSource);
+};
+
+window.onCompGameReady = (callback) => {
+	if (window.checkCompMode()) {
+		callback();
+		return () => {};
+	}
+
+	const listener = (event) => {
+		if (event.data?.type !== "game-updated") return;
+		setTimeout(() => {
+			if (window.checkCompMode()) {
+				window.chrome.webview.removeEventListener("message", listener);
+				callback();
+			}
+		}, 2000);
+	};
+
+	window.chrome.webview.addEventListener("message", listener);
+	return () => window.chrome.webview.removeEventListener("message", listener);
 };

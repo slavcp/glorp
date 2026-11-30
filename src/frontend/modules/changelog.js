@@ -11,9 +11,13 @@ function semverCompare(a, b) {
 (async () => {
 	const currentVersion = window.glorp?.version;
 	const lastSeenVersion = window.localStorage.getItem("glorp_lastSeenVersion");
-	const isNewVersion = semverCompare(currentVersion, lastSeenVersion) > 0;
-	window.localStorage.setItem("glorp_lastSeenVersion", currentVersion);
-	if (window.glorp?.settings.data?.showChangelog && lastSeenVersion && currentVersion && isNewVersion)
+	if (currentVersion) window.localStorage.setItem("glorp_lastSeenVersion", currentVersion);
+	if (
+		lastSeenVersion &&
+		currentVersion &&
+		window.glorp?.settings.data?.showChangelog &&
+		semverCompare(currentVersion, lastSeenVersion) > 0
+	)
 		await showChangelogPopup(currentVersion);
 
 	async function showChangelogPopup(version) {

@@ -41,9 +41,6 @@ function addClaimAllButton() {
 	updateButtonState();
 }
 
-const originalshowWindow = window.showWindow;
-window.showWindow = (...args) => {
-	const number = args[0];
-	if (number === 6) queueMicrotask(() => addClaimAllButton());
-	return originalshowWindow.apply(this, args);
-};
+hook(window, "showWindow", ([number]) => {
+	if (number === 6) queueMicrotask(addClaimAllButton);
+});

@@ -55,12 +55,7 @@ document.addEventListener(
 		});
 
 		if (window.glorp?.settings?.data?.cleanUI) {
-			import("./components/clean.css").then((css) => {
-				const cleanCSS = document.createElement("style");
-				cleanCSS.id = "glorp_cleanCSS";
-				cleanCSS.textContent = css.default;
-				document.head.append(cleanCSS);
-			});
+			setStyle("glorp_cleanCSS", () => import("./components/clean.css"), true);
 		}
 	},
 	{ once: true },
@@ -84,24 +79,22 @@ Object.defineProperty(window, "gameLoaded", {
 		window.windows[0].toggleType({ checked: true });
 
 		// append ranked and mod button to comp host ui
-		document.querySelector("#compBtnLst").innerHTML += `
-		    <div class="compMenBtnS" onmouseenter='SOUND.play("tick_0",.1)' style="background-color: #f5479b" onclick="playSelect(),showWindow(4)"> <span class="material-icons" style="color:#fff;font-size:40px;vertical-align:middle;margin-bottom:12px">color_lens</span></div>
-		    <div class="compMenBtnS" onmouseenter='SOUND.play("tick_0",.1)' style="background-color: #5ce05a" onclick="playSelect(),window.openRankedMenu()"><span class="material-icons" style="color:#fff;font-size:40px;vertical-align:middle;margin-bottom:12px">star</span></div>`;
+		document.querySelector("#compBtnLst")?.insertAdjacentHTML(
+			"beforeend",
+			`<div class="compMenBtnS" onmouseenter='SOUND.play("tick_0",.1)' style="background-color: #f5479b" onclick="playSelect(),showWindow(4)"><span class="material-icons" style="color:#fff;font-size:40px;vertical-align:middle;margin-bottom:12px">color_lens</span></div>
+			 <div class="compMenBtnS" onmouseenter='SOUND.play("tick_0",.1)' style="background-color: #5ce05a" onclick="playSelect(),window.openRankedMenu()"><span class="material-icons" style="color:#fff;font-size:40px;vertical-align:middle;margin-bottom:12px">star</span></div>`,
+		);
 
 		// classic social button
-		let svelteCode;
-		for (const cl of document.querySelector("#clientExit .menuItemTitle").classList) {
-			if (cl.startsWith("svelte-")) {
-				svelteCode = cl;
-				break;
-			}
-		}
+		const svelteCode = Array.from(document.querySelector("#clientExit .menuItemTitle")?.classList ?? []).find((cl) =>
+			cl.startsWith("svelte-"),
+		);
 
 		document
 			.querySelector("#menuItemContainer")
-			.lastElementChild?.insertAdjacentHTML(
+			?.lastElementChild?.insertAdjacentHTML(
 				"beforebegin",
-				`<div onclick="window.open('./social.html')" class="menuItem ${svelteCode}"><span class="material-icons-outlined menuItemIcon ${svelteCode}">open_in_new</span><div class="menuItemTitle ${svelteCode}">Classic Social</div></div>`,
+				`<div onclick="window.open('./social.html')" class="menuItem ${svelteCode ?? ""}"><span class="material-icons-outlined menuItemIcon ${svelteCode ?? ""}">open_in_new</span><div class="menuItemTitle ${svelteCode ?? ""}">Classic Social</div></div>`,
 			);
 		import("./notifications.js");
 		import("./settings.js");
@@ -112,42 +105,32 @@ Object.defineProperty(window, "gameLoaded", {
 		import("./modules/fixes.js");
 		import("./modules/rankProgress.js");
 		import("./modules/importSettings.js");
-		if (window.glorp?.settings?.data?.hsSound) import("./modules/hsSound.js");
-		if (window.glorp?.settings?.data?.betterChat) import("./modules/betterChat.js");
-		if (window.glorp?.settings?.data?.hpEnemyCounter) import("./modules/hpEnemyCounter.js");
-		if (window.glorp?.settings?.data?.accountManager) import("./modules/accountManager.js");
-		if (window.glorp?.settings?.data?.showPing) import("./modules/showPing.js");
-		if (window.glorp?.settings?.data?.realPing) import("./modules/realPing.js");
-		if (window.glorp?.settings?.data?.exitButton) document.querySelector("#clientExit").style.display = "flex";
-		if (window.glorp?.settings?.data?.renderStats) import("./modules/renderFps.js");
+		const settings = window.glorp?.settings?.data;
+		if (settings?.hsSound) import("./modules/hsSound.js");
+		if (settings?.betterChat) import("./modules/betterChat.js");
+		if (settings?.hpEnemyCounter) import("./modules/hpEnemyCounter.js");
+		if (settings?.accountManager) import("./modules/accountManager.js");
+		if (settings?.showPing) import("./modules/showPing.js");
+		if (settings?.realPing) import("./modules/realPing.js");
+		if (settings?.renderStats) import("./modules/renderFps.js");
+		const exitBtn = document.querySelector("#clientExit");
+		if (settings?.exitButton && exitBtn) exitBtn.style.display = "flex";
 
-		if (window.glorp?.settings?.data?.rampBoost && !window.checkCompMode()) {
+		if (settings?.rampBoost && !window.checkCompMode()) {
 			window.chrome.webview.postMessage({ type: "toggle-rboost", value: true });
-
-			const gameUpdateListener = (event) => {
-				if (event.data?.type === "game-updated")
-					setTimeout(() => {
-						if (window.checkCompMode()) {
-							window.chrome.webview.removeEventListener("message", gameUpdateListener);
-							window.chrome.webview.postMessage({ type: "toggle-rboost", value: false });
-						}
-					}, 2000);
-			};
-
-			window.chrome.webview.addEventListener("message", gameUpdateListener);
+			onCompGameReady(() => window.chrome.webview.postMessage({ type: "toggle-rboost", value: false }));
 		}
 
-		if (window.glorp?.settings.data?.hideBundles) {
-			const origBundlePopup = window.bundlePopup;
-			window.bundlePopup = (...args) => {
+		if (settings?.hideBundles) {
+			hook(window, "bundlePopup", function (args, original) {
 				const windowHolder = document.querySelector("#windowHolder");
 				if (
 					windowHolder &&
 					windowHolder.style.display !== "none" &&
-					document.querySelector("#windowHeader").textContent === "Store"
+					document.querySelector("#windowHeader")?.textContent === "Store"
 				)
-					origBundlePopup(...args);
-			};
+					return original.apply(this, args);
+			});
 		}
 
 		setTimeout(() => {
@@ -155,7 +138,7 @@ Object.defineProperty(window, "gameLoaded", {
 				window.glorp.parseArgs(window.glorp.launchArgs);
 		}, 2000);
 
-		if (window.glorp?.settings.data?.autoSpec) {
+		if (settings?.autoSpec) {
 			const trySetSpect = () => {
 				const activity = window.getGameActivity();
 				if (activity.map === null) {
@@ -167,7 +150,7 @@ Object.defineProperty(window, "gameLoaded", {
 			trySetSpect();
 		}
 
-		if (window.glorp?.settings.data?.discordRPC) {
+		if (settings?.discordRPC) {
 			window.chrome.webview.addEventListener("message", (event) => {
 				if (event.data?.type !== "game-updated") return;
 				setTimeout(() => {
@@ -177,20 +160,7 @@ Object.defineProperty(window, "gameLoaded", {
 			});
 		}
 
-		if (window.glorp?.settings.data?.textSelect) {
-			const textSelectCSS = document.createElement("style");
-			textSelectCSS.id = "textSelectCSS";
-			textSelectCSS.textContent = "#chatHolder * { user-select: text }";
-			document.head.append(textSelectCSS);
-		}
-
-		if (window.glorp?.settings.data?.menuTimer) {
-			import("./components/menuTimer.css").then((module) => {
-				const menuTimerCSS = document.createElement("style");
-				menuTimerCSS.id = "glorp_menuTimerCSS";
-				menuTimerCSS.textContent = module.default;
-				document.head.append(menuTimerCSS);
-			});
-		}
+		if (settings?.textSelect) setStyle("glorp_textSelectCSS", "#chatHolder * { user-select: text }", true);
+		if (settings?.menuTimer) setStyle("glorp_menuTimerCSS", () => import("./components/menuTimer.css"), true);
 	},
 });

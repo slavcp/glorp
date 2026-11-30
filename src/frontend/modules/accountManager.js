@@ -4,41 +4,30 @@ class AccountManager {
 		this.button.textContent = "Accounts";
 		this.button.classList.add("button", "buttonB", "bigShadowT");
 		this.button.style.cssText =
-			"display: block; padding-top: 7px; padding-bottom: 22px; font-size: 25px!important; padding-bottom: 22px; margin-top: 7px; height: 21px; line-height: 35px; width: 162px; font-size:20px!important; margin-left: 3px;";
+			"display: block; padding-top: 7px; padding-bottom: 22px; margin-top: 7px; height: 21px; line-height: 35px; width: 162px; font-size: 20px !important; margin-left: 3px;";
 
 		this.container = document.createElement("div");
 		this.accounts = JSON.parse(localStorage.getItem("accounts") || "[]");
+		this.cancelCompListener = null;
 
 		window.glorp.settings.toggleAccountManager = (enabled) => this.toggle(enabled);
 
 		this.toggle(true);
 	}
 
-	gameUpdateListener = (event) => {
-		if (event.data?.type === "game-updated")
-			setTimeout(() => {
-				if (window.checkCompMode()) {
-					window.chrome.webview.removeEventListener("message", this.gameUpdateListener);
-					this.button.style.cssText =
-						"display: block; padding: 14px 24px 22px; bottom: 0; right: 0; z-index: 9; font-size: 21px !important; position: absolute;";
-					document.querySelector("#compBtnLst").append(this.button);
-				}
-			}, 2000);
-	};
-
 	toggle(enabled) {
+		this.cancelCompListener?.();
+		this.cancelCompListener = null;
+
 		if (enabled) {
-			window.chrome.webview.addEventListener("message", this.gameUpdateListener);
 			document.querySelector("#signedOutHeaderBar")?.append(this.button);
 			this.button.addEventListener("click", this.createMenu);
-			if (window.checkCompMode()) {
-				window.chrome.webview.removeEventListener("message", this.gameUpdateListener);
+			this.cancelCompListener = onCompGameReady(() => {
 				this.button.style.cssText =
 					"display: block; padding: 14px 24px 22px; bottom: 0; right: 0; z-index: 9; font-size: 21px !important; position: absolute;";
-				document.querySelector("#compBtnLst").append(this.button);
-			}
+				document.querySelector("#compBtnLst")?.append(this.button);
+			});
 		} else {
-			window.chrome.webview.removeEventListener("message", this.gameUpdateListener);
 			this.button.removeEventListener("click", this.createMenu);
 			this.button.remove();
 		}
@@ -75,11 +64,16 @@ class AccountManager {
 	}
 
 	createNewAccount() {
-		let username = document.querySelector("#username").value;
-		let password = document.querySelector("#password").value;
-		const color = document.querySelector("#color-picker").value;
+		const usernameInput = document.querySelector("#username");
+		const passwordInput = document.querySelector("#password");
+		const colorInput = document.querySelector("#color-picker");
+		if (!usernameInput || !passwordInput || !colorInput) return;
 
-		if (username.replace(/\s/, "") === "" || password.replace(/\s/, "") === "") {
+		let username = usernameInput.value;
+		let password = passwordInput.value;
+		const color = colorInput.value;
+
+		if (!username.trim() || !password.trim()) {
 			this.switchTabs();
 			return;
 		}
@@ -106,45 +100,51 @@ class AccountManager {
 
 	handleAccountSelection(element) {
 		const account = this.accounts.find((acc) => this.decode(acc.username) === element.textContent);
+		if (!account) return;
 
 		this.removeWindow();
 		window.loginOrRegister();
 
 		queueMicrotask(() => {
-			if (document.querySelector(".auth-toggle-btn").textContent.includes("username"))
-				document.querySelector(".auth-toggle-btn").click();
+			const toggleBtn = document.querySelector(".auth-toggle-btn");
+			if (toggleBtn?.textContent.includes("username")) toggleBtn.click();
 
 			queueMicrotask(() => {
 				const nameInput = document.querySelector("#accName");
 				const passInput = document.querySelector("#accPass");
+				if (!nameInput || !passInput) return;
 				nameInput.value = this.decode(account.username);
 				passInput.value = this.decode(account.password);
 				// send input otherwise it thinks its empty
 				nameInput.dispatchEvent(new Event("input", { bubbles: true }));
 				passInput.dispatchEvent(new Event("input", { bubbles: true }));
-				document.querySelector(".io-button").click();
+				document.querySelector(".io-button")?.click();
 			});
 		});
 	}
 
 	resetForm() {
-		document.querySelector("#color-picker").value = `#${Math.floor(Math.random() * 16777215)
-			.toString(16)
-			.padStart(6, "0")}`;
-		document.querySelector("#username").value = "";
-		document.querySelector("#password").value = "";
+		const colorPicker = document.querySelector("#color-picker");
+		if (colorPicker) {
+			colorPicker.value = `#${Math.floor(Math.random() * 16777215)
+				.toString(16)
+				.padStart(6, "0")}`;
+		}
+		const username = document.querySelector("#username");
+		if (username) username.value = "";
+		const password = document.querySelector("#password");
+		if (password) password.value = "";
 	}
 
 	switchTabs() {
-		document.querySelector("#accountContainerTab").classList.toggle("hidden");
-		document.querySelector("#accountCreatorTab").classList.toggle("hidden");
+		document.querySelector("#accountContainerTab")?.classList.toggle("hidden");
+		document.querySelector("#accountCreatorTab")?.classList.toggle("hidden");
 	}
 
 	updateAccounts() {
 		const accountContainer = document.querySelector("#accountContainer");
-		while (accountContainer.children.length > 0) {
-			accountContainer.removeChild(accountContainer.children[0]);
-		}
+		if (!accountContainer) return;
+		accountContainer.replaceChildren();
 
 		for (const account of this.accounts) {
 			const accountHolder = document.createElement("div");
@@ -156,7 +156,7 @@ class AccountManager {
 	}
 
 	removeWindow() {
-		this.container.removeEventListener("contextmenu", this.handleMenuClick);
+		this.container.removeEventListener("contextmenu", this.removeAccount);
 		document.removeEventListener("click", this.handleMenuClick);
 		this.container.remove();
 	}
@@ -168,9 +168,7 @@ class AccountManager {
 			this.updateAccounts();
 			this.container.addEventListener("contextmenu", this.removeAccount);
 			document.addEventListener("click", this.handleMenuClick);
-			document.querySelector("#color-picker").value = `#${Math.floor(Math.random() * 16777215)
-				.toString(16)
-				.padStart(6, "0")}`;
+			this.resetForm();
 		});
 	};
 

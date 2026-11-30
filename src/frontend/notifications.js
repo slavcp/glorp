@@ -3,6 +3,7 @@ class Notification {
 		this.message = message;
 		this.reqUserInput = reqUserInput;
 		this.duration = duration;
+		this.closed = false;
 		if (reqUserInput) {
 			this.promise = new Promise((resolve) => {
 				this.resolvePromise = resolve;
@@ -13,13 +14,14 @@ class Notification {
 
 	async createNotificationElement() {
 		this.notificationEl = document.createElement("div");
-		this.notificationEl.id = "notification";
+		this.notificationEl.className = "glorp-notification";
 		const notificationHtml = await import("./components/notification.html");
 		this.notificationEl.innerHTML = notificationHtml.default;
 
-		this.notificationEl.querySelector("#notification-content").textContent = this.message;
-		this.notificationEl.querySelector("#notification-timer").textContent = this.duration;
-		if (this.reqUserInput) this.notificationEl.querySelector("#notification-actions").style.display = "block";
+		this.notificationEl.querySelector(".notification-content").textContent = this.message;
+		this.timerEl = this.notificationEl.querySelector(".notification-timer");
+		this.timerEl.textContent = this.duration;
+		if (this.reqUserInput) this.notificationEl.querySelector(".notification-actions").style.display = "block";
 
 		document.body.append(this.notificationEl);
 	}
@@ -27,7 +29,7 @@ class Notification {
 	startTimer() {
 		this.countdown = setInterval(() => {
 			this.duration--;
-			this.notificationEl.querySelector("#notification-timer").textContent = this.duration;
+			if (this.timerEl) this.timerEl.textContent = this.duration;
 			if (this.duration <= 0) {
 				clearInterval(this.countdown);
 				if (this.resolvePromise) this.resolvePromise(false);
@@ -37,15 +39,18 @@ class Notification {
 	}
 
 	hide() {
+		if (this.closed) return;
+		this.closed = true;
 		clearInterval(this.countdown);
-		if (this.reqUserInput) document.removeEventListener("keydown", this.handlePromise);
+		if (this.handlePromise) document.removeEventListener("keydown", this.handlePromise);
+		if (!this.notificationEl) return;
 		this.notificationEl.classList.add("slide-out");
-		setTimeout(() => this.notificationEl.remove(), 2000);
+		setTimeout(() => this.notificationEl?.remove(), 2000);
 	}
 
-	show() {
-		this.createNotificationElement();
-		setTimeout(() => this.notificationEl.classList.add("slide-in"), 10);
+	async show() {
+		await this.createNotificationElement();
+		setTimeout(() => this.notificationEl?.classList.add("slide-in"), 10);
 		this.startTimer();
 
 		if (this.reqUserInput) {
@@ -53,7 +58,7 @@ class Notification {
 				if (event.key === "y" || event.key === "n") {
 					const action = event.key === "y";
 
-					this.notificationEl.querySelector(`#${event.key}`).classList.add("bounce");
+					this.notificationEl?.querySelector(`[data-key="${event.key}"]`)?.classList.add("bounce");
 
 					this.resolvePromise(action);
 					this.hide();

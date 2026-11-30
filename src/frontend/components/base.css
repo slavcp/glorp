@@ -19,9 +19,9 @@
 	z-index: 9;
 }
 
-#teamSelector{
+#teamSelector {
 	bottom: 0 !important;
-	display: block !important
+	display: block !important;
 }
 
 div #setHed_local,
@@ -66,10 +66,6 @@ div #setHed_local,
 	animation: none !important;
 }
 
-#phonePop {
-	top: 0;
-	bottom: 0;
-}
 .chatItem {
 	max-width: 387px;
 }

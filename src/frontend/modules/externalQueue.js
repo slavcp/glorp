@@ -13,13 +13,12 @@ externalQueue.style = `background-color: #5ce05a;
 
 externalQueue.onclick = openExtQueue;
 
-const origRanked = window.openRankedMenu;
-window.openRankedMenu = () => {
-	origRanked.call();
+hook(window, "openRankedMenu", function (args, original) {
+	const result = original.apply(this, args);
 	const footer = document.querySelector(".footer-controls");
-	const lastChild = footer.lastElementChild;
-	footer.insertBefore(externalQueue, lastChild);
-};
+	if (footer) footer.insertBefore(externalQueue, footer.lastElementChild);
+	return result;
+});
 
 function openExtQueue() {
 	const screenWidth = window.screen.width;
@@ -33,8 +32,9 @@ function openExtQueue() {
 		"_blank",
 		`width=${windowWidth},height=${windowHeight},left=${left},top=${top}`,
 	);
+	if (!queueWindow) return;
 
-	let region = document.querySelector(".region-indicator").textContent.split(": ")[1];
+	let region = document.querySelector(".region-indicator")?.textContent.split(": ")[1] ?? "";
 	switch (region) {
 		case "North America":
 			region = "na";
@@ -46,14 +46,13 @@ function openExtQueue() {
 			region = "as";
 			break;
 	}
-	let token = localStorage.getItem("__FRVR_auth_access_token");
-	token = token.replace(/"/g, "");
-	token = token.replace("/", "");
+	const rawToken = localStorage.getItem("__FRVR_auth_access_token") ?? "";
+	const token = rawToken.replaceAll('"', "").replace("/", "");
 	const allRegions = localStorage.getItem("s_rankedAllRegions") === "true";
 	queueWindow.info = {
-		allRegions: allRegions,
-		token: token,
-		region: region,
+		allRegions,
+		token,
+		region,
 	};
 
 	import("../components/queue/index.html").then((html) => {

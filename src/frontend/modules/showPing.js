@@ -1,6 +1,8 @@
 class ShowPing {
 	constructor() {
-		this.originalGenList = window.windows[22].genList;
+		this.win = window.windows?.[22];
+		if (!this.win?.genList) return;
+		this.originalGenList = this.win.genList;
 
 		window.glorp.settings.toggleShowPing = (enabled) => this.toggle(enabled);
 
@@ -8,12 +10,13 @@ class ShowPing {
 	}
 
 	toggle(enabled) {
-		if (enabled) window.windows[22].genList = this.modifiedGenList.bind(this);
-		else window.windows[22].genList = this.originalGenList;
+		if (!this.win) return;
+		if (enabled) this.win.genList = (...args) => this.modifiedGenList(...args);
+		else this.win.genList = this.originalGenList;
 	}
 
-	modifiedGenList() {
-		const htmlString = this.originalGenList.call(this);
+	modifiedGenList(...args) {
+		const htmlString = this.originalGenList.apply(this.win, args);
 
 		const parser = new DOMParser();
 		const doc = parser.parseFromString(htmlString, "text/html");
@@ -25,7 +28,7 @@ class ShowPing {
 			icon.classList.remove("pListPing", "material-icons");
 			icon.removeAttribute("title");
 
-			icon.textContent = `${pingValue ? pingValue : "N/A"} `;
+			icon.textContent = `${pingValue || "N/A"} `;
 		}
 		return doc.body.innerHTML;
 	}

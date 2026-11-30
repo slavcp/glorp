@@ -1,3 +1,5 @@
+const setNodeText = Object.getOwnPropertyDescriptor(Node.prototype, "textContent").set;
+
 class RealPing {
 	constructor() {
 		this.ingamePing = null;
@@ -25,20 +27,31 @@ class RealPing {
 		if (enabled) {
 			this.applyPingDisplay(this.ingamePing);
 			this.applyPingDisplay(this.menuPing);
-			this.interval = setInterval(() => {
-				window.chrome.webview.postMessage({ type: "ping" });
-			}, 3000);
-
-			this.listener = window.chrome.webview.addEventListener("message", (event) => {
-				if (!event.data.pingInfo) return;
-				this.ingamePing.innerText = event.data.pingInfo;
-				this.menuPing.innerText = event.data.pingInfo;
-			});
+			if (!this.interval) {
+				this.interval = setInterval(() => {
+					window.chrome.webview.postMessage({ type: "ping" });
+				}, 3000);
+			}
+			if (!this.listener) {
+				this.listener = (event) => {
+					const ping = event.data?.pingInfo;
+					if (ping === undefined) return;
+					if (this.ingamePing) setNodeText.call(this.ingamePing, ping);
+					if (this.menuPing) setNodeText.call(this.menuPing, ping);
+				};
+				window.chrome.webview.addEventListener("message", this.listener);
+			}
 		} else {
-			clearInterval(this.interval);
-			window.chrome.webview.removeEventListener("message", this.listener);
-			delete this.ingamePing.textContent;
-			delete this.menuPing.textContent;
+			if (this.interval) {
+				clearInterval(this.interval);
+				this.interval = null;
+			}
+			if (this.listener) {
+				window.chrome.webview.removeEventListener("message", this.listener);
+				this.listener = null;
+			}
+			if (this.ingamePing) delete this.ingamePing.textContent;
+			if (this.menuPing) delete this.menuPing.textContent;
 		}
 	}
 }

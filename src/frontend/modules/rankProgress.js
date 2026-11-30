@@ -88,19 +88,22 @@ class RankProgress {
 		];
 
 		this.observer = new MutationObserver(() => this.checkForMenu());
-		const origRanked = window.openRankedMenu;
-		window.openRankedMenu = () => {
-			origRanked.call();
-			this.observer.observe(document.querySelector(".rankedMenuModal"), { childList: true, subtree: true });
+		hook(window, "openRankedMenu", (args, original) => {
+			const result = original.apply(window, args);
+			const modal = document.querySelector(".rankedMenuModal");
+			if (modal) {
+				this.observer.observe(modal, { childList: true, subtree: true });
 
-			// intervals must only clear their OWN id
-			const intervalId = setInterval(() => {
-				if (!document.querySelector(".rankedMenuModal")) {
-					clearInterval(intervalId);
-					this.observer.disconnect();
-				}
-			}, 5000);
-		};
+				// intervals must only clear their OWN id
+				const intervalId = setInterval(() => {
+					if (!document.querySelector(".rankedMenuModal")) {
+						clearInterval(intervalId);
+						this.observer.disconnect();
+					}
+				}, 5000);
+			}
+			return result;
+		});
 		import("../components/rankProgress.css").then((css) => {
 			const rankProgressCSS = document.createElement("style");
 			rankProgressCSS.textContent = css.default;

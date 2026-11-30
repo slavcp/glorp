@@ -67,17 +67,6 @@
 	animation: popIn 0.3s cubic-bezier(0.18, 0.89, 0.32, 1.28);
 }
 
-@keyframes popIn {
-	from {
-		transform: scale(0.8);
-		opacity: 0;
-	}
-	to {
-		transform: scale(1);
-		opacity: 1;
-	}
-}
-
 .rank-popup-header {
 	padding: 20px;
 	background: rgba(255, 255, 255, 0.03);

@@ -38,7 +38,7 @@ export const textMinifyPlugin = {
 			// reinstert script tags
 			for (let i = 0; i < scripts.length; i++) {
 				const minifiedCode = scripts[i];
-				contents = contents.replace(`___SCRIPT_${i}___`, `<script>${minifiedCode}</script>`);
+				contents = contents.replace(`___SCRIPT_${i}___`, () => `<script>${minifiedCode}</script>`);
 			}
 
 			return { loader: "text", contents };

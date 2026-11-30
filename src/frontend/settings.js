@@ -2,6 +2,16 @@ import cSettings from "../cSettings.json";
 
 const debounceTimers = new Map();
 
+const MODULE_LOADERS = {
+	hsSound: () => import("./modules/hsSound.js"),
+	betterChat: () => import("./modules/betterChat.js"),
+	hpEnemyCounter: () => import("./modules/hpEnemyCounter.js"),
+	accountManager: () => import("./modules/accountManager.js"),
+	showPing: () => import("./modules/showPing.js"),
+	realPing: () => import("./modules/realPing.js"),
+	renderStats: () => import("./modules/renderFps.js"),
+};
+
 const BUTTON_ACTIONS = {
 	swapper: () => window.chrome.webview.postMessage({ type: "open", target: "swapper" }),
 	blocklist: () => window.chrome.webview.postMessage({ type: "open", target: "blocklist" }),
@@ -19,7 +29,8 @@ window.glorp.settings.runAction = (id) => BUTTON_ACTIONS[id]?.();
 
 window.glorp.settings.changeSetting = (id, value, slider) => {
 	if (value === "") return;
-	document.querySelector(`#${id}`).value = value;
+	const inputEl = document.querySelector(`#${id}`);
+	if (inputEl) inputEl.value = value;
 
 	if (typeof value === "string") {
 		const numberRegex = /^-?\d*\.?\d+$/;
@@ -29,17 +40,21 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 		}
 	}
 
-	if (document.querySelector(`#slid_input_${id}`) && slider) {
-		document.querySelector(`#slid_input_${id}`).value = value;
+	const sliderInput = document.querySelector(`#slid_input_${id}`);
+	if (sliderInput && slider) {
+		sliderInput.value = value;
 
-		if (debounceTimers[id]) clearTimeout(debounceTimers[id]);
+		const existingTimer = debounceTimers.get(id);
+		if (existingTimer) clearTimeout(existingTimer);
 
-		debounceTimers[id] = setTimeout(() => {
-			window.glorp.settings.data[id] = value;
-			window.chrome.webview.postMessage({ type: "set-config", setting: id, value });
-
-			debounceTimers.delete(id);
-		}, 500);
+		debounceTimers.set(
+			id,
+			setTimeout(() => {
+				window.glorp.settings.data[id] = value;
+				window.chrome.webview.postMessage({ type: "set-config", setting: id, value });
+				debounceTimers.delete(id);
+			}, 500),
+		);
 		return;
 	}
 
@@ -51,7 +66,8 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 					"Install the Glorp Capture plugin into OBS? OBS must be closed, and Windows may ask for administrator permission.",
 				)
 			) {
-				document.querySelector("#obsCapturePlugin").checked = false;
+				const checkbox = document.querySelector("#obsCapturePlugin");
+				if (checkbox) checkbox.checked = false;
 				return;
 			}
 			window.chrome.webview.postMessage({ type: "obs-plugin", value });
@@ -61,57 +77,26 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 				if (!window.checkCompMode()) window.chrome.webview.postMessage({ type: "toggle-rboost", value: true });
 			} else window.chrome.webview.postMessage({ type: "toggle-rboost", value: false });
 			break;
-		case "exitButton":
-			document.querySelector("#clientExit").style.display = `${value ? "flex" : "none"}`;
+		case "exitButton": {
+			const exitBtn = document.querySelector("#clientExit");
+			if (exitBtn) exitBtn.style.display = value ? "flex" : "none";
 			break;
+		}
 		case "menuTimer":
-			if (value) {
-				import("./components/menuTimer.css").then((css) => {
-					const menuTimerCSS = document.createElement("style");
-					menuTimerCSS.id = "glorp_menuTimerCSS";
-					menuTimerCSS.textContent = css.default;
-					document.head.append(menuTimerCSS);
-				});
-			} else {
-				document.querySelector("#glorp_menuTimerCSS")?.remove();
-			}
+			setStyle("glorp_menuTimerCSS", () => import("./components/menuTimer.css"), value);
 			break;
-		case "cleanUI": {
-			if (value) {
-				import("./components/clean.css").then((css) => {
-					const cleanCSS = document.createElement("style");
-					cleanCSS.id = "glorp_cleanCSS";
-					cleanCSS.textContent = css.default;
-					document.head.append(cleanCSS);
-				});
-			} else {
-				document.querySelector("#glorp_cleanCSS")?.remove();
-			}
+		case "cleanUI":
+			setStyle("glorp_cleanCSS", () => import("./components/clean.css"), value);
 			break;
-		}
-		case "textSelect": {
-			if (value) {
-				const textSelectCSS = document.createElement("style");
-				textSelectCSS.id = "textSelect";
-				textSelectCSS.textContent = "#chatHolder * { user-select: text }";
-				document.head.append(textSelectCSS);
-			} else {
-				document.querySelector("#textSelect")?.remove();
-			}
+		case "textSelect":
+			setStyle("glorp_textSelectCSS", "#chatHolder * { user-select: text }", value);
 			break;
-		}
 	}
 
 	const toggleFunctionName = `toggle${id.charAt(0).toUpperCase() + id.slice(1)}`;
-	if (typeof window.glorp.settings[toggleFunctionName] !== "function") {
-		try {
-			import(`./modules/${id}.js`);
-		} catch {
-			/*  */
-		}
-	} else {
-		window.glorp.settings[toggleFunctionName](value);
-	}
+	const toggleFn = window.glorp.settings[toggleFunctionName];
+	if (typeof toggleFn === "function") toggleFn(value);
+	else if (value) MODULE_LOADERS[id]?.();
 
 	window.glorp.settings.data[id] = value;
 	window.chrome.webview.postMessage({ type: "set-config", setting: id, value });
@@ -141,8 +126,8 @@ class SettingsManager {
 	}
 
 	searchMatches(setting) {
-		const query = this.settingsWindow.settingSearch.toLowerCase() || "";
-		return (setting.name.toLowerCase() || "").includes(query) || (setting.category.toLowerCase() || "").includes(query);
+		const query = (this.settingsWindow.settingSearch || "").toLowerCase();
+		return (setting.name || "").toLowerCase().includes(query) || (setting.category || "").toLowerCase().includes(query);
 	}
 
 	generateHtml(option) {
@@ -162,16 +147,14 @@ class SettingsManager {
 					}`;
 			// biome-ignore format: see above
 			case "slider":
-				return `<input type="number" class="sliderVal" id="slid_input_${option.id}" min="${option.min}" value="${value || option.min}"
+				return `<input type="number" class="sliderVal" id="slid_input_${option.id}" min="${option.min}" value="${value ?? option.min}"
 								step="${option.step}" oninput='window.glorp.settings.changeSetting("${option.id}", this.value, true)' style="margin-right:0px;border-width:0px">
 								<div class="slidecontainer" style="margin-top: -8px;"><input type="range" id="${option.id}" min="${option.min}" max="${option.max}"
-								step="${option.step}" value="${value}" class="sliderM" oninput='window.glorp.settings.changeSetting("${option.id}", this.value, true)'></div>`;
+								step="${option.step}" value="${value ?? option.min}" class="sliderM" oninput='window.glorp.settings.changeSetting("${option.id}", this.value, true)'></div>`;
 			// biome-ignore format: see above
 			case "select":
-				return  `<select id="${option.id}" class="inputGrey2" onchange='window.glorp.settings.changeSetting("${option.id}", this.value, false)'>
-							${option.options.map(
-					(opt) => `<option value="${opt}" ${opt === value ? "selected" : ""}>${opt}</option>`,
-				)}</select>`;
+				return `<select id="${option.id}" class="inputGrey2" onchange='window.glorp.settings.changeSetting("${option.id}", this.value, false)'>
+							${option.options.map((opt) => `<option value="${opt}" ${opt === value ? "selected" : ""}>${opt}</option>`).join("")}</select>`;
 			case "none":
 				return option.button
 					? `<div class="settingsBtn" style="margin-right: 20px; width: auto" onclick='window.glorp.settings.runAction("${option.id}")'>${option.button}</div>`

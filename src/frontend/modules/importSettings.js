@@ -23,47 +23,54 @@ for (const setting in settings) {
 }
 
 setHolder.innerHTML = html;
-const originalimportSettingsPopup = window.importSettingsPopup;
-const originalimportSettings = window.importSettings;
 
-window.importSettingsPopup = () => {
-	originalimportSettingsPopup();
+hook(window, "importSettingsPopup", function (args, original) {
+	const result = original.apply(this, args);
 	queueMicrotask(() => {
 		const importTxtElement = document.querySelector("#importTxt");
-		importTxtElement.parentNode.insertBefore(setHolder, importTxtElement.nextSibling);
+		importTxtElement?.parentNode?.insertBefore(setHolder, importTxtElement.nextSibling);
 	});
-};
+	return result;
+});
 
-window.importSettings = () => {
+hook(window, "importSettings", function (args, original) {
 	const importTxtElement = document.querySelector("#importTxt");
-	const json = JSON.parse(importTxtElement.value);
+	if (importTxtElement) {
+		try {
+			const json = JSON.parse(importTxtElement.value);
 
-	// settings fallback to defaults for everything besides controls
-	// just keep them
-	if (localStorage.getItem("glorp_Sensitivity") === "false") {
-		json.sensitivityX = localStorage.getItem("kro_setngss_sensitivityX");
-		json.sensitivityY = localStorage.getItem("kro_setngss_sensitivityY");
-		json.aimSensitivityX = localStorage.getItem("kro_setngss_aimSensitivityX");
-		json.aimSensitivityY = localStorage.getItem("kro_setngss_aimSensitivityY");
+			// settings fallback to defaults for everything besides controls
+			// just keep them
+			if (localStorage.getItem("glorp_Sensitivity") === "false") {
+				json.sensitivityX = localStorage.getItem("kro_setngss_sensitivityX");
+				json.sensitivityY = localStorage.getItem("kro_setngss_sensitivityY");
+				json.aimSensitivityX = localStorage.getItem("kro_setngss_aimSensitivityX");
+				json.aimSensitivityY = localStorage.getItem("kro_setngss_aimSensitivityY");
+			}
+
+			if (localStorage.getItem("glorp_Sound") === "false") {
+				json.sound = localStorage.getItem("kro_setngss_sound");
+				json.ambientVolume = localStorage.getItem("kro_setngss_ambientVolume");
+				json.dialogueVolume = localStorage.getItem("kro_setngss_dialogueVolume");
+				json.micVolume = localStorage.getItem("kro_setngss_micVolume");
+				json.voiceVolume = localStorage.getItem("kro_setngss_voiceVolume");
+				json.voiceDistance = localStorage.getItem("kro_setngss_voiceDistance");
+				json.gunsVolume = localStorage.getItem("kro_setngss_gunsVolume");
+				json.playerVolume = localStorage.getItem("kro_setngss_playerVolume");
+				json.skinVolume = localStorage.getItem("kro_setngss_skinVolume");
+				json.uiVolume = localStorage.getItem("kro_setngss_uiVolume");
+				json.assetVolume = localStorage.getItem("kro_setngss_assetVolume");
+			}
+
+			if (localStorage.getItem("glorp_Keybinds") === "false") delete json.controls;
+
+			importTxtElement.value = JSON.stringify(json);
+		} catch {
+			/* ignore invalid JSON and let game handler report it */
+		}
 	}
 
-	if (localStorage.getItem("glorp_Sound") === "false") {
-		json.sound = localStorage.getItem("kro_setngss_sound");
-		json.ambientVolume = localStorage.getItem("kro_setngss_ambientVolume");
-		json.dialogueVolume = localStorage.getItem("kro_setngss_dialogueVolume");
-		json.micVolume = localStorage.getItem("kro_setngss_micVolume");
-		json.voiceVolume = localStorage.getItem("kro_setngss_voiceVolume");
-		json.voiceDistance = localStorage.getItem("kro_setngss_voiceDistance");
-		json.gunsVolume = localStorage.getItem("kro_setngss_gunsVolume");
-		json.playerVolume = localStorage.getItem("kro_setngss_playerVolume");
-		json.skinVolume = localStorage.getItem("kro_setngss_skinVolume");
-		json.uiVolume = localStorage.getItem("kro_setngss_uiVolume");
-		json.assetVolume = localStorage.getItem("kro_setngss_assetVolume");
-	}
-
-	if (localStorage.getItem("glorp_Keybinds") === "false") delete json.controls;
-
-	importTxtElement.value = JSON.stringify(json);
-	originalimportSettings();
-	window.glorp.bindShoot();
-};
+	const result = original.apply(this, args);
+	window.glorp?.bindShoot?.();
+	return result;
+});

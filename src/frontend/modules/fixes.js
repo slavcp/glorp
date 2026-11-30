@@ -2,18 +2,13 @@ window.chrome.webview.postMessage({ type: "drag", value: true });
 window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
 
 // trick for hiding "PRESS ESC TO EXIT POINTER LOCK" also breaks the default notification for downloads
-const originalExportSettings = window.exportSettings;
-window.exportSettings = () => {
+hook(window, "exportSettings", () => {
 	window.glorp.showNotification("Settings exported to Downloads!", false, 3);
-	return originalExportSettings();
-};
+});
 
 // disable cpu throttling while on the skins menu
 // fixes it taking 10 years to load
-
-const originalshowWindow = window.showWindow;
-window.showWindow = (...args) => {
-	const number = args[0];
+hook(window, "showWindow", ([number]) => {
 	switch (number) {
 		case 3:
 		case 53:
@@ -36,15 +31,12 @@ window.showWindow = (...args) => {
 			window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
 			break;
 	}
-	return originalshowWindow.apply(this, args);
-};
+});
 
-const originalclosWind = window.closWind;
-window.closWind = (...args) => {
+hook(window, "closWind", () => {
 	window.chrome.webview.postMessage({ type: "drag", value: true });
 	window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
-	return originalclosWind.apply(this, args);
-};
+});
 
 window.glorp.bindShoot = () => {
 	window.changeCont("shoot", 1, undefined);
