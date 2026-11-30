@@ -12,36 +12,12 @@ export const minifyCSS = {
 	},
 };
 
-export const textMinifyPlugin = {
-	name: "textMinifyPlugin",
+export const minifyHTML = {
+	name: "minifyHTML",
 	setup(build) {
 		build.onLoad({ filter: /\.html$/ }, async (args) => {
-			let contents = await readFile(args.path, "utf8");
-
-			const scripts = [];
-			let index = 0;
-
-			// replace all script tags with placeholders cause they get owned by my whitespace remover 3000
-			contents = contents.replace(/<script[^>]*>([\s\S]*?)<\/script>/gi, (_, scriptContent) => {
-				scripts.push(scriptContent);
-				return `___SCRIPT_${index++}___`;
-			});
-
-			for (let i = 0; i < scripts.length; i++) {
-				const transformed = await transform(scripts[i], { loader: "js", minify: true });
-				scripts[i] = transformed.code;
-			}
-
-			// holy minifier
-			contents = contents.replace(/\s+/g, " ").trim();
-
-			// reinstert script tags
-			for (let i = 0; i < scripts.length; i++) {
-				const minifiedCode = scripts[i];
-				contents = contents.replace(`___SCRIPT_${i}___`, () => `<script>${minifiedCode}</script>`);
-			}
-
-			return { loader: "text", contents };
+			const contents = await readFile(args.path, "utf8");
+			return { loader: "text", contents: contents.replace(/\s+/g, " ").trim() };
 		});
 	},
 };
@@ -58,9 +34,10 @@ await build({
 	ignoreAnnotations: true,
 	loader: {
 		".html": "text",
+		".mp3": "binary",
 	},
 	outfile: "./target/bundle.js",
-	plugins: [textMinifyPlugin, minifyCSS],
+	plugins: [minifyHTML, minifyCSS],
 })
 	.then(() => {
 		console.log("Build completed successfully!");

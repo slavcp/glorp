@@ -1,0 +1,47 @@
+<div class="queuer-container">
+	<div class="main-content">
+		<div class="left-section">
+			<div class="status-area" id="statusArea">
+				<span id="queueStatus">Ready</span>
+			</div>
+			<div class="timer-display" id="queueTimerDisplay">00:00:00</div>
+			<div class="region-controls" id="regionCheckboxes">
+				<div class="region-option">
+					<input type="checkbox" id="na" value="na">
+					<label for="na">NA</label>
+				</div>
+				<div class="region-option">
+					<input type="checkbox" id="eu" value="eu">
+					<label for="eu">EU</label>
+				</div>
+				<div class="region-option">
+					<input type="checkbox" id="as" value="as">
+					<label for="as">Asia</label>
+				</div>
+			</div>
+		</div>
+		<div class="divider"></div>
+		<div class="right-section">
+			<button type="button" class="btn btn-secondary" id="mapSelectorButton" title="broken" disabled>Select Maps</button>
+			<button type="button" class="btn btn-primary" id="queueButton">Start Queue</button>
+		</div>
+	</div>
+</div>
+<div class="overlay" id="matchPopupOverlay">
+	<div class="popup">
+		<h2>Match Found</h2>
+		<div class="popup-content">
+			<div id="closeButton">X</div>
+			<div class="region-found" id="foundRegion">Region: </div>
+			<div id="matchFoundMessage">open the client and rejoin the game from the ranked menu</div>
+			<div class="countdown-large" id="countDownTimer">00:00:60</div>
+		</div>
+	</div>
+</div>
+<div class="overlay" id="mapSelectorOverlay">
+	<div class="map-panel">
+		<button type="button" class="close-icon" id="closeMapSelector">×</button>
+		<h2>Select Maps</h2>
+		<div class="map-grid" id="mapGrid"></div>
+	</div>
+</div>

@@ -1,3 +1,5 @@
+import matchFoundSound from "../assets/matchFound.mp3";
+
 const externalQueue = document.createElement("button");
 
 externalQueue.textContent = "open_in_new";
@@ -20,7 +22,7 @@ hook(window, "openRankedMenu", function (args, original) {
 	return result;
 });
 
-function openExtQueue() {
+async function openExtQueue() {
 	const screenWidth = window.screen.width;
 	const screenHeight = window.screen.height;
 	const windowWidth = 850;
@@ -53,19 +55,19 @@ function openExtQueue() {
 		allRegions,
 		token,
 		region,
+		sound: matchFoundSound,
 	};
 
-	import("../components/queue/index.html").then((html) => {
-		const parser = new DOMParser();
-		const doc = parser.parseFromString(html.default, "text/html");
-		for (const child of doc.body.children) queueWindow.document.body.appendChild(child.cloneNode(true));
+	const [{ default: html }, { default: css }, { initQueue }] = await Promise.all([
+		import("../components/queue/queue.html"),
+		import("../components/queue/queue.css"),
+		import("../components/queue/queue.js"),
+	]);
 
-		for (const child of doc.head.children) {
-			if (child.tagName === "SCRIPT") {
-				const script = document.createElement("script");
-				script.textContent = child.textContent;
-				queueWindow.document.head.appendChild(script);
-			} else queueWindow.document.head.appendChild(child.cloneNode(true));
-		}
-	});
+	queueWindow.document.title = "External Queue";
+	const style = queueWindow.document.createElement("style");
+	style.textContent = css;
+	queueWindow.document.head.append(style);
+	queueWindow.document.body.innerHTML = html;
+	initQueue(queueWindow);
 }
