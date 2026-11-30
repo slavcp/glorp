@@ -2,12 +2,15 @@ use std::{env, fs};
 extern crate embed_resource;
 extern crate toml;
 fn main() {
-    embed_resource::compile("./resources/client.rc", embed_resource::NONE)
-        .manifest_optional()
-        .ok();
+    embed_resource::compile("./resources/client.rc", embed_resource::NONE).manifest_optional().ok();
     if let Err(e) = embed_resource::compile("./resources/glorp-manifest.rc", embed_resource::NONE).manifest_required() {
         eprintln!("{}", e)
     };
+
+    println!("cargo:rustc-check-cfg=cfg(debug_build)");
+    if env::var("PROFILE").as_deref() == Ok("debug") {
+        println!("cargo:rustc-cfg=debug_build");
+    }
 
     let toml_content = fs::read_to_string("Cargo.toml").unwrap();
     let toml: toml::Value = toml::from_str(&toml_content).unwrap();
@@ -21,15 +24,10 @@ fn main() {
     let wxs_content = fs::read_to_string(wxs_path).unwrap();
     let regex = regex::Regex::new(r#"Version="([^"]+)""#).unwrap();
 
-    let current_version = regex
-        .captures(&wxs_content)
-        .and_then(|cap| cap.get(1))
-        .map(|m| m.as_str());
+    let current_version = regex.captures(&wxs_content).and_then(|cap| cap.get(1)).map(|m| m.as_str());
 
     if current_version != Some(package_version) {
-        let updated_wxs = regex
-            .replace(&wxs_content, format!(r#"Version="{}""#, package_version))
-            .to_string();
+        let updated_wxs = regex.replace(&wxs_content, format!(r#"Version="{}""#, package_version)).to_string();
         fs::write(wxs_path, updated_wxs).unwrap();
     }
 

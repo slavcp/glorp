@@ -70,6 +70,8 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
     if config("uncapFps", true) {
         args.push_str(" --disable-frame-rate-limit");
     }
+    #[cfg(debug_build)]
+    args.push_str(" --remote-debugging-port=9222");
 
     let start_mode = config("startMode", "Remember Previous".to_string());
     let state = if start_mode == "Remember Previous" {
