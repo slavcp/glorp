@@ -20,6 +20,7 @@ use windows::Win32::{
         Dxgi::{Common::*, *},
     },
     System::{
+        LibraryLoader::*,
         Memory::*,
         SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH},
         Threading::*,
@@ -97,9 +98,44 @@ static MISSING_TIMING_MAPPING_LOGGED: AtomicBool = AtomicBool::new(false);
 static GLOBAL_LIMIT_CLOCK: LazyLock<RwLock<Option<std::time::Instant>>> = LazyLock::new(|| RwLock::new(None));
 static MAIN_SWAPCHAIN_CREATED: AtomicBool = AtomicBool::new(false);
 
-fn attach() {
+fn attach(module: HMODULE) {
     debug_print!("render: attach started, pid={}", unsafe { GetCurrentProcessId() });
     unsafe {
+        debug_print!("render: creating dummy D3D11 objects for hook discovery");
+        let (factory, swap_chain) = match get_idxgi() {
+            Ok(objects) => objects,
+            Err(_e) => {
+                debug_print!("Failed to get factory and swap chain: {:?}, unloading", _e);
+                FreeLibraryAndExitThread(module, 0);
+            }
+        };
+
+        let create_swapchain_target = factory.vtable().CreateSwapChainForComposition as *mut c_void;
+        let original_create_swapchain = match MinHook::create_hook(create_swapchain_target, create_swapchain_hk as *mut c_void) {
+            Ok(trampoline) => trampoline,
+            Err(_e) => {
+                debug_print!("render: CreateSwapChainForComposition hook failed: {_e:?}, unloading");
+                FreeLibraryAndExitThread(module, 0);
+            }
+        };
+        debug_print!("render: swap-chain hook created, trampoline={original_create_swapchain:p}");
+
+        let original_present = match MinHook::create_hook(swap_chain.vtable().Present1 as *mut c_void, present_hk as *mut c_void) {
+            Ok(trampoline) => trampoline,
+            Err(_e) => {
+                debug_print!("render: Present1 hook failed: {_e:?}, unloading");
+                let _ = MinHook::remove_hook(create_swapchain_target);
+                FreeLibraryAndExitThread(module, 0);
+            }
+        };
+        debug_print!("render: Present1 hook created, trampoline={original_present:p}");
+
+        #[allow(clippy::missing_transmute_annotations)]
+        {
+            let _ = ORIGINAL_CREATE_SWAPCHAIN.set(mem::transmute(original_create_swapchain));
+            let _ = ORIGINAL_PRESENT.set(mem::transmute(original_present));
+        }
+
         capture::capture_init();
         if let Ok(mapping) = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, FRAME_TIMING_NAME) {
             debug_print!("render: opened frame timing mapping={mapping:?}");
@@ -112,41 +148,6 @@ fn attach() {
             } else {
                 debug_print!("render: MapViewOfFile for frame timing returned null");
             }
-        }
-        debug_print!("render: creating dummy D3D11 objects for hook discovery");
-        let (factory, swap_chain) = match get_idxgi() {
-            Ok(objects) => objects,
-            Err(_e) => {
-                debug_print!("Failed to get factory and swap chain: {:?}", _e);
-                return;
-            }
-        };
-
-        let original_create_swapchain = match MinHook::create_hook(
-            factory.vtable().CreateSwapChainForComposition as *mut c_void,
-            create_swapchain_hk as *mut c_void,
-        ) {
-            Ok(trampoline) => trampoline,
-            Err(_e) => {
-                debug_print!("render: CreateSwapChainForComposition hook failed: {_e:?}");
-                return;
-            }
-        };
-        debug_print!("render: swap-chain hook created, trampoline={original_create_swapchain:p}");
-
-        let original_present = match MinHook::create_hook(swap_chain.vtable().Present1 as *mut c_void, present_hk as *mut c_void) {
-            Ok(trampoline) => trampoline,
-            Err(_e) => {
-                debug_print!("render: Present1 hook failed: {_e:?}");
-                return;
-            }
-        };
-        debug_print!("render: Present1 hook created, trampoline={original_present:p}");
-
-        #[allow(clippy::missing_transmute_annotations)]
-        {
-            let _ = ORIGINAL_CREATE_SWAPCHAIN.set(mem::transmute(original_create_swapchain));
-            let _ = ORIGINAL_PRESENT.set(mem::transmute(original_present));
         }
 
         match MinHook::enable_all_hooks() {
@@ -522,13 +523,17 @@ unsafe extern "system" fn present_hk(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn DllMain(_: HINSTANCE, call_reason: u32, _: *mut ()) {
+extern "system" fn DllMain(_: HINSTANCE, call_reason: u32, lpv_reserved: *mut c_void) -> BOOL {
     if call_reason == DLL_PROCESS_ATTACH {
         debug_print!("render: DLL_PROCESS_ATTACH, spawning initialization thread");
-        thread::spawn(|| {
-            attach();
-        });
-    } else if call_reason == DLL_PROCESS_DETACH {
+        unsafe {
+            let mut module = HMODULE::default();
+            if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, PCWSTR(DllMain as *const () as *const u16), &mut module).is_ok() {
+                let module_raw = module.0 as usize;
+                thread::spawn(move || attach(HMODULE(module_raw as *mut c_void)));
+            }
+        }
+    } else if call_reason == DLL_PROCESS_DETACH && lpv_reserved.is_null() {
         debug_print!("render: DLL_PROCESS_DETACH, cleaning capture state and handles");
         capture::capture_cleanup();
         unsafe {
@@ -545,4 +550,5 @@ extern "system" fn DllMain(_: HINSTANCE, call_reason: u32, _: *mut ()) {
             }
         }
     }
+    BOOL(1)
 }

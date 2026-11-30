@@ -13,7 +13,7 @@ use std::{
 use windows::Win32::{
     Foundation::*,
     Graphics::Dwm::*,
-    System::{LibraryLoader::GetModuleHandleW, SystemServices::*, Threading::*},
+    System::{LibraryLoader::*, SystemServices::*, Threading::*},
     UI::{
         Accessibility::*,
         Input::{KeyboardAndMouse::*, *},
@@ -194,18 +194,25 @@ impl ChromeWindows {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn DllMain(_: HINSTANCE, call_reason: u32, _: *mut ()) {
+extern "system" fn DllMain(_: HINSTANCE, call_reason: u32, lpv_reserved: *mut c_void) -> BOOL {
     match call_reason {
         DLL_PROCESS_ATTACH => {
             debug_print!("webview: DLL_PROCESS_ATTACH");
-            thread::spawn(attach);
+            unsafe {
+                let mut module = HMODULE::default();
+                if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, PCWSTR(DllMain as *const () as *const u16), &mut module).is_ok() {
+                    let module_raw = module.0 as usize;
+                    thread::spawn(move || attach(HMODULE(module_raw as *mut c_void)));
+                }
+            }
         }
-        DLL_PROCESS_DETACH => {
+        DLL_PROCESS_DETACH if lpv_reserved.is_null() => {
             debug_print!("webview: DLL_PROCESS_DETACH");
             detach();
         }
         _ => (),
     }
+    BOOL(1)
 }
 
 fn detach() {
@@ -229,14 +236,14 @@ fn detach() {
     }
 }
 
-fn attach() {
+fn attach(module: HMODULE) {
     debug_print!("webview: attach started");
     unsafe {
         let parent = match FindWindowW(w!("krunker_webview"), PCWSTR::null()) {
             Ok(parent) => parent,
             Err(_error) => {
-                debug_print!("webview: main window not found: {_error}");
-                return;
+                debug_print!("webview: main window not found: {_error}, unloading");
+                FreeLibraryAndExitThread(module, 0);
             }
         };
         debug_print!("webview: found main window={parent:?}");
