@@ -151,6 +151,18 @@ pub fn config<T: serde::de::DeserializeOwned>(setting: &str, default: T) -> T {
     CONFIG.lock().unwrap().get(setting).unwrap_or(default)
 }
 
+pub fn set_config<T: serde::Serialize>(setting: &str, value: T) {
+    CONFIG.lock().unwrap().set(setting, value);
+}
+
+pub fn config_json() -> serde_json::Value {
+    serde_json::json!(&*CONFIG.lock().unwrap())
+}
+
+pub fn save_config() -> anyhow::Result<()> {
+    CONFIG.lock().unwrap().save()
+}
+
 pub fn kill(wanted_process_name: &str) {
     unsafe {
         let current_pid = GetCurrentProcessId();

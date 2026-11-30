@@ -64,7 +64,7 @@ pub fn set_plugin_installed(webview: &ICoreWebView2, install: bool) {
     };
 
     if !ok || message.starts_with("Windows administrator") {
-        crate::CONFIG.lock().unwrap().set("obsCapturePlugin", false);
+        utils::set_config("obsCapturePlugin", false);
     }
 
     debug_print!("{}", &message);

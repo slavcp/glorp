@@ -131,7 +131,7 @@ fn run() -> anyhow::Result<()> {
         }
     }
 
-    if let Err(e) = CONFIG.lock().unwrap().save() {
+    if let Err(e) = utils::save_config() {
         eprintln!("failed to save config: {e:#}");
     }
     Ok(())

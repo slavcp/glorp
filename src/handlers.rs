@@ -212,7 +212,7 @@ pub fn set_handlers<T: utils::EnvironmentRef>(webview: &ICoreWebView2, env_wrapp
 pub fn send_info(webview: &ICoreWebView2) -> anyhow::Result<()> {
     let version = env!("CARGO_PKG_VERSION");
     let mut info_map = serde_json::Map::new();
-    info_map.insert("settings".to_string(), serde_json::json!(&*crate::CONFIG.lock().unwrap()));
+    info_map.insert("settings".to_string(), utils::config_json());
     info_map.insert("version".to_string(), serde_json::Value::String(version.to_string()));
 
     let launch_args = crate::LAUNCH_ARGS.lock().unwrap();
@@ -266,12 +266,12 @@ pub fn handle_web_message(
                 }
             }
 
-            crate::CONFIG.lock().unwrap().set(&setting, value);
+            utils::set_config(&setting, value);
         }
         ClientMessage::ObsPlugin { value } => {
             modules::obs::set_plugin_installed(webview, value);
             if !value {
-                crate::CONFIG.lock().unwrap().set("obsCapturePlugin", false);
+                utils::set_config("obsCapturePlugin", false);
             }
         }
         ClientMessage::GetInfo => {

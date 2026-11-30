@@ -507,7 +507,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     window.state.position = Position::from(rect);
                     let styles = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
                     window.state.fullscreen = (styles & WS_OVERLAPPEDWINDOW.0) == 0;
-                    crate::CONFIG.lock().unwrap().set("lastPosition", window.state);
+                    utils::set_config("lastPosition", window.state);
                 }
 
                 drop(Box::from_raw(window_data_ptr));
