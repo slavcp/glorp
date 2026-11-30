@@ -132,11 +132,13 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
     unsafe {
         main_window
             .webview
-            .AddWebResourceRequestedFilter(
+            .cast::<ICoreWebView2_22>()?
+            .AddWebResourceRequestedFilterWithRequestSourceKinds(
                 PCWSTR(utils::create_utf_string("*://matchmaker.krunker.io/game-info*").as_ptr()),
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             )
-            .context("AddWebResourceRequestedFilter")?;
+            .context("AddWebResourceRequestedFilterWithRequestSourceKinds")?;
     }
 
     if config("realPing", false)
