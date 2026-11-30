@@ -1,4 +1,4 @@
-import matchFoundSound from "../assets/matchFound.mp3";
+import matchFoundSound from "../components/queue/matchFound.mp3";
 
 const externalQueue = document.createElement("button");
 
