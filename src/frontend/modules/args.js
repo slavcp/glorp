@@ -7,7 +7,7 @@ const automateCompHost = async (params) => {
 	if (!mapCheckbox) {
 		const allMapNameElements = document.querySelectorAll(".hostMap .hostMapName");
 		const targetNameElement = Array.from(allMapNameElements).find(
-			(el) => el.innerText.trim().toLowerCase() === params.mapId.toLowerCase(),
+			(el) => el.textContent.trim().toLowerCase() === params.mapId.toLowerCase(),
 		);
 		if (targetNameElement) mapCheckbox = targetNameElement.parentElement.querySelector('input[type="checkbox"]');
 	}
