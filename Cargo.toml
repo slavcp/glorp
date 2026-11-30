@@ -34,51 +34,47 @@ verbose-logs = [
 ]
 
 [dependencies]
-anyhow = "1.0"
-windows = { version = "0.62.2", features = [
-	"Win32_UI_WindowsAndMessaging",
-	"Win32_UI_Input_KeyboardAndMouse",
-	"Win32_UI_Shell",
-	"Win32_System_Com",
-	"Win32_System_Com_StructuredStorage",
-	"Win32_System_DataExchange",
-	"Win32_System_Diagnostics_Debug",
-	"Win32_System_Diagnostics_ToolHelp",
-	"Win32_System_LibraryLoader",
-	"Win32_System_ProcessStatus",
-	"Win32_System_Threading",
-	"Win32_System_SystemServices",
-	"Win32_System_Memory",
+anyhow = { version = "1.0", default-features = false, features = ["std"] }
+windows = { version = "0.62.2", default-features = false, features = [
+	"std",
 	"Win32_Foundation",
 	"Win32_Graphics_Gdi",
-	"Win32_Storage_FileSystem",
-	"Win32_Security_Authorization",
+	"Win32_System_DataExchange",
+	"Win32_System_Diagnostics_Debug",
+	"Win32_System_LibraryLoader",
+	"Win32_System_Memory",
+	"Win32_System_Threading",
+	"Win32_UI_Input_KeyboardAndMouse",
+	"Win32_UI_Shell",
+	"Win32_UI_WindowsAndMessaging",
 ] }
-glorp-common = { path = "crates/glorp-common" }
+glorp-common = { path = "crates/glorp-common", default-features = false }
 webview2-com = { version = "0.39.1", default-features = false }
-ureq = { version = "3.3.*", features = ["rustls"], default-features = false }
-serde = { version = "1.0.*", features = ["derive"], default-features = false }
-regex = { version = "1.13.*", features = [
+ureq = { version = "3.5.*", default-features = false, features = ["rustls"] }
+serde = { version = "1.0.*", default-features = false, features = ["derive"] }
+regex = { version = "1.13.*", default-features = false, features = [
 	"std",
 	"perf",
-	"perf-dfa-full",
 	"unicode-perl",
-], default-features = false }
-semver = "1.0.*"
-serde_json = "1.0.*"
-discord-rich-presence = "1.1.*"
-ping-rs = "0.1.*"
-dns-lookup = "3.0.*"
-obs-glorp-capture = { path = "crates/obs-glorp-capture", optional = true }
-render-dll = { path = "crates/render-dll", optional = true }
-webview-dll = { path = "crates/webview-dll", optional = true }
+] }
+semver = { version = "1.0.*", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.*", default-features = false, features = ["std"] }
+discord-rich-presence = { version = "1.1.*", default-features = false }
+ping-rs = { version = "0.1.*", default-features = false }
+dns-lookup = { version = "4.0.*", default-features = false }
+obs-glorp-capture = { path = "crates/obs-glorp-capture", optional = true, default-features = false }
+render-dll = { path = "crates/render-dll", optional = true, default-features = false }
+webview-dll = { path = "crates/webview-dll", optional = true, default-features = false }
 
 [build-dependencies]
-embed-resource = "3.0.*"
-toml = "1.1.*"
-regex = { version = "1.13.*", features = [
+embed-resource = { version = "3.0.*", default-features = false }
+toml = { version = "1.2.*", default-features = false, features = [
+	"parse",
+	"serde",
+	"std",
+] }
+regex = { version = "1.13.*", default-features = false, features = [
 	"std",
 	"perf",
-	"perf-dfa-full",
 	"unicode-perl",
-], default-features = false }
+] }

@@ -8,11 +8,10 @@ name = "webview"
 crate-type = ["cdylib"]
 
 [dependencies]
-glorp-common = { path = "../glorp-common" }
-windows = { version = "0.62.2", features = [
+glorp-common = { path = "../glorp-common", default-features = false }
+windows = { version = "0.62.2", default-features = false, features = [
 	"Win32_Foundation",
 	"Win32_Graphics_Dwm",
-	"Win32_Graphics_Gdi",
 	"Win32_System_Diagnostics_Debug",
 	"Win32_System_LibraryLoader",
 	"Win32_System_SystemServices",

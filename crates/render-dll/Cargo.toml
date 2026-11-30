@@ -8,23 +8,23 @@ name = "render"
 crate-type = ["cdylib"]
 
 [dependencies]
-anyhow = "1.0"
-glorp-common = { path = "../glorp-common" }
-windows = { version = "0.62.2", features = [
+anyhow = { version = "1.0", default-features = false, features = ["std"] }
+glorp-common = { path = "../glorp-common", default-features = false }
+windows = { version = "0.62.2", default-features = false, features = [
+	"std",
+	"Win32_Foundation",
 	"Win32_Graphics_Direct3D",
+	"Win32_Graphics_Direct3D11",
 	"Win32_Graphics_Dxgi",
 	"Win32_Graphics_Dxgi_Common",
-	"Win32_Graphics_Direct3D11",
-	"Win32_Foundation",
 	"Win32_Security",
 	"Win32_System_Diagnostics_Debug",
 	"Win32_System_LibraryLoader",
 	"Win32_System_Memory",
-	"Win32_System_Performance",
 	"Win32_System_SystemServices",
 	"Win32_System_Threading",
 ] }
-minhook = "0.9.*"
+minhook = { version = "0.9.*", default-features = false }
 
 [features]
 verbose-logs = []
