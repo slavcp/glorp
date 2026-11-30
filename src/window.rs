@@ -11,8 +11,8 @@ use webview2_com::{Error, Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
-        System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
+        Graphics::{Dwm::*, Gdi::*},
+        System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Registry::*},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::*,
@@ -165,6 +165,45 @@ impl Window {
     }
 }
 
+fn windows_uses_dark_mode() -> bool {
+    let mut value = 1u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    err == ERROR_SUCCESS && value == 0
+}
+
+fn apply_titlebar_theme(hwnd: HWND) {
+    let dark = BOOL::from(windows_uses_dark_mode());
+    unsafe {
+        if DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        )
+        .is_err()
+        {
+            // Windows 10 1809-1909 fallback attribute
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(19),
+                &dark as *const BOOL as *const _,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+        }
+    }
+}
+
 pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<WindowState>) -> anyhow::Result<(HWND, WindowState)> {
     unsafe {
         let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -290,6 +329,8 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
             Some(hinstance),
             None,
         )?;
+
+        apply_titlebar_theme(hwnd);
 
         if state.fullscreen {
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_VISIBLE.0) as _);
@@ -466,6 +507,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = SetFocus(Some(child));
                 }
             }
+            WM_SETTINGCHANGE => apply_titlebar_theme(hwnd),
             WM_SIZE => {
                 let bounds = RECT {
                     left: 0,
