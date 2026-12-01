@@ -574,6 +574,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = handlers::post_json(&window.webview, &serde_json::json!({ "mouseWheel": scroll_amount }));
                 }
             }
+            WM_TIMER if wparam.0 == 1 && !window.is_subwindow => {
+                crate::app::publish_render_stats(&window.webview);
+            }
             crate::constants::WM_PING_RESULT if !window.is_subwindow => {
                 let _ = handlers::post_json(&window.webview, &serde_json::json!({ "pingInfo": wparam.0 }));
             }

@@ -9,6 +9,7 @@ use std::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::Win32::Foundation::*;
@@ -77,11 +78,12 @@ fn load_js_bundle() -> String {
     String::new()
 }
 
-pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Result<window::Window> {
+fn init_render_timing() -> anyhow::Result<()> {
     let webview2_folder = utils::webview2_dir()?;
+    let hard_flip = config("hardFlip", true);
 
-    let fps_limit = config("renderFpsLimit", 0);
-    if config("hardFlip", true) {
+    if hard_flip {
+        let fps_limit = config("renderFpsLimit", 0);
         unsafe {
             if let Ok(mapping) = CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
@@ -100,8 +102,15 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
                 }
             }
         }
+        // prevent dll sideloading on hardFlip render hook toggle so GPU process runs stock swapchain
+        fs::rename(webview2_folder.join("OLD_vk_swiftshader.dll"), webview2_folder.join("vk_swiftshader.dll")).ok();
+    } else {
+        fs::rename(webview2_folder.join("vk_swiftshader.dll"), webview2_folder.join("OLD_vk_swiftshader.dll")).ok();
     }
+    Ok(())
+}
 
+fn build_browser_args() -> String {
     let mut args = modules::flaglist::load().unwrap_or_else(|e| {
         eprintln!("failed to load flags, using defaults: {e:#}");
         serde_json::from_str::<Vec<String>>(constants::DEFAULT_FLAGS).unwrap_or_default().join(" ")
@@ -111,55 +120,54 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
     }
     #[cfg(debug_build)]
     args.push_str(" --remote-debugging-port=9222");
+    args
+}
 
-    let start_mode = config("startMode", "Remember Previous".to_string());
-    let state = if start_mode == "Remember Previous" {
-        config("lastPosition", None::<window::WindowState>)
-    } else {
-        None
-    };
-
-    // prevent dll sideloading on hardFlip render hook toggle so GPU process runs stock swapchain
-    if config("hardFlip", true) {
-        fs::rename(webview2_folder.join("OLD_vk_swiftshader.dll"), webview2_folder.join("vk_swiftshader.dll")).ok();
-    } else {
-        fs::rename(webview2_folder.join("vk_swiftshader.dll"), webview2_folder.join("OLD_vk_swiftshader.dll")).ok();
-    }
-
-    let main_window = window::Window::new_core(&start_mode, args, env, state)?;
+fn connect_discord_rpc() -> Arc<Mutex<Option<DiscordIpcClient>>> {
     let discord_client: Arc<Mutex<Option<DiscordIpcClient>>> = Arc::new(Mutex::new(None));
     if config("discordRPC", true) {
-        let mut client = DiscordIpcClient::new(constants::DISCORD_CLIENT_ID);
-        if client.connect().is_ok() {
-            *discord_client.lock().unwrap() = Some(client);
-        }
+        let client_slot = discord_client.clone();
+        std::thread::spawn(move || {
+            let mut client = DiscordIpcClient::new(constants::DISCORD_CLIENT_ID);
+            if client.connect().is_ok() {
+                *client_slot.lock().unwrap() = Some(client);
+            }
+        });
     }
+    discord_client
+}
 
-    if let Err(e) = modules::priority::set(config("webviewPriority", "High".to_string())) {
+fn apply_process_priority_async() {
+    let priority_level = config("webviewPriority", "High".to_string());
+    if let Err(e) = modules::priority::set(&priority_level) {
         eprintln!("failed to set process priority: {e:#}");
     }
-
-    if config("userscripts", true)
-        && let Err(e) = modules::userscripts::load(&main_window.webview, false)
-    {
-        eprintln!("Failed to load userscripts: {e:#}");
-    }
-
-    let main_window_ = main_window.clone();
-    let js_bundle = load_js_bundle();
-    if !js_bundle.is_empty() {
-        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
-            *SCRIPT_ID.lock().unwrap() = id;
-            Ok(())
-        }));
-        unsafe {
-            main_window
-                .webview
-                .AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(js_bundle).as_ptr()), &handler)
-                .context("AddScriptToExecuteOnDocumentCreated")?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        if let Err(e) = modules::priority::set(&priority_level) {
+            eprintln!("failed to apply priority to spawned webview processes: {e:#}");
         }
-    }
+    });
+}
 
+fn attach_js_bundle(webview: &ICoreWebView2) -> anyhow::Result<()> {
+    let js_bundle = load_js_bundle();
+    if js_bundle.is_empty() {
+        return Ok(());
+    }
+    let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
+        *SCRIPT_ID.lock().unwrap() = id;
+        Ok(())
+    }));
+    unsafe {
+        webview
+            .AddScriptToExecuteOnDocumentCreated(PCWSTR(utils::create_utf_string(js_bundle).as_ptr()), &handler)
+            .context("AddScriptToExecuteOnDocumentCreated")?;
+    }
+    Ok(())
+}
+
+fn register_webview_events(main_window: &window::Window, discord_client: &Arc<Mutex<Option<DiscordIpcClient>>>) -> anyhow::Result<()> {
     handlers::set_handlers(&main_window.webview, &main_window.env, main_window.hwnd).context("set_handlers")?;
 
     unsafe {
@@ -207,10 +215,6 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
             .context("add_WebMessageReceived")?;
     }
 
-    unsafe {
-        main_window.webview.Navigate(w!("https://krunker.io")).context("Navigate")?;
-    }
-
     let mut accelerator_token = 0i64;
     let mut main_window_for_accelerator = main_window.clone();
     let accelerator_handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
@@ -241,14 +245,46 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
             .clone()
             .add_AcceleratorKeyPressed(&accelerator_handler, &mut accelerator_token)
             .context("add_AcceleratorKeyPressed")?;
+    }
+
+    Ok(())
+}
+
+pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Result<window::Window> {
+    init_render_timing()?;
+
+    let args = build_browser_args();
+    let start_mode = config("startMode", "Remember Previous".to_string());
+    let state = if start_mode == "Remember Previous" {
+        config("lastPosition", None::<window::WindowState>)
+    } else {
+        None
+    };
+
+    let main_window = window::Window::new_core(&start_mode, args, env, state)?;
+    let discord_client = connect_discord_rpc();
+
+    if config("userscripts", true)
+        && let Err(e) = modules::userscripts::load(&main_window.webview, false)
+    {
+        eprintln!("Failed to load userscripts: {e:#}");
+    }
+
+    attach_js_bundle(&main_window.webview)?;
+    register_webview_events(&main_window, &discord_client)?;
+
+    unsafe {
+        main_window.webview.Navigate(w!("https://krunker.io")).context("Navigate")?;
         main_window.controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC).context("MoveFocus")?;
     }
 
+    apply_process_priority_async();
+
     if config("renderStats", false) {
         unsafe {
-            SetTimer(None, 1, 100, None);
+            SetTimer(Some(main_window.hwnd), 1, 100, None);
         }
     }
 
-    Ok(main_window_)
+    Ok(main_window)
 }

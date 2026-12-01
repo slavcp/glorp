@@ -12,7 +12,7 @@ pub fn set(level: impl AsRef<str>) -> anyhow::Result<()> {
     unsafe {
         glorp_common::for_each_process(|pid, exe_slice| {
             if glorp_common::utf16_contains_ignore_ascii_case(exe_slice, "webview2")
-                && let Ok(handle) = OpenProcess(PROCESS_ALL_ACCESS, false, pid)
+                && let Ok(handle) = OpenProcess(PROCESS_SET_INFORMATION, false, pid)
             {
                 let _ = SetPriorityClass(handle, priority_class);
                 let _ = CloseHandle(handle);

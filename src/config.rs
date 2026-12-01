@@ -83,7 +83,7 @@ impl Config {
     pub fn save(&self) -> anyhow::Result<()> {
         let settings_path = utils::settings_dir()?.join("settings.json");
         let settings_string = serde_json::to_string_pretty(&self.data)?;
-        fs::write(&settings_path, settings_string).with_context(|| format!("failed to write {}", settings_path.display()))?;
+        utils::atomic_write(&settings_path, &settings_string)?;
         Ok(())
     }
 }

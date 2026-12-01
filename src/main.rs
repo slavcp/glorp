@@ -29,7 +29,6 @@ static CONFIG: LazyLock<Mutex<config::Config>> = LazyLock::new(|| {
         config::Config::defaults()
     }))
 });
-static JS_VERSION: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new("0.0.0".to_string()));
 
 fn run() -> anyhow::Result<()> {
     if modules::obs::handle_cli_flags()? {
@@ -56,10 +55,6 @@ fn run() -> anyhow::Result<()> {
             && let Ok(js_content) = rx.try_recv()
         {
             app::replace_js_bundle(&window.webview, &js_content);
-        }
-
-        if msg.message == WM_TIMER {
-            app::publish_render_stats(&window.webview);
         }
 
         unsafe {

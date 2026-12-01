@@ -1,14 +1,9 @@
-#![allow(dead_code)]
-use crate::{
-    constants,
-    utils::{self, create_utf_string},
-};
-use anyhow::Context;
-use std::{backtrace, env, ffi::c_void, fs, io, io::Read, panic, process, sync::mpsc};
+use crate::{constants, utils::create_utf_string};
+use std::{env, ffi::c_void, process, sync::mpsc};
 use windows::{
     Win32::Foundation::*,
     Win32::System::{DataExchange::COPYDATASTRUCT, Threading::CreateMutexW},
-    Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::*},
+    Win32::UI::WindowsAndMessaging::*,
     core::*,
 };
 
@@ -27,7 +22,7 @@ pub fn init_packaged() {
 pub fn start_update_checker() -> Option<mpsc::Receiver<String>> {
     #[cfg(feature = "auto-update")]
     {
-        if !utils::config("checkUpdates", true) {
+        if !crate::utils::config("checkUpdates", true) {
             return None;
         }
         let (tx, rx) = mpsc::channel::<String>();
@@ -53,43 +48,55 @@ pub fn start_update_checker() -> Option<mpsc::Receiver<String>> {
     None
 }
 
+#[cfg(feature = "auto-update")]
 pub fn read_js_bundle() -> anyhow::Result<String> {
-    let frontend_path = utils::resources_dir()?.join("bundle.js");
-    let content = fs::read_to_string(&frontend_path).with_context(|| format!("failed to read {}", frontend_path.display()))?;
+    use anyhow::Context;
+
+    let frontend_path = crate::utils::resources_dir()?.join("bundle.js");
+    let content = std::fs::read_to_string(&frontend_path).with_context(|| format!("failed to read {}", frontend_path.display()))?;
     if content.is_empty() {
         anyhow::bail!("{} is empty", frontend_path.display());
     }
     Ok(content)
 }
 
+#[cfg(feature = "auto-update")]
 fn string_download(url: &str) -> anyhow::Result<String> {
+    use anyhow::Context;
+    use std::io::Read;
+
     let response = ureq::get(url).call().with_context(|| format!("GET {url} failed"))?;
     let mut buf = String::new();
     response.into_body().as_reader().read_to_string(&mut buf)?;
     Ok(buf)
 }
 
-pub fn check_minor_update() -> anyhow::Result<Option<String>> {
+#[cfg(feature = "auto-update")]
+fn check_minor_update() -> anyhow::Result<Option<String>> {
+    use anyhow::Context;
+
     let new_ver = string_download(constants::JS_VERSION_URL)?;
-    let resource_folder = utils::resources_dir()?;
-    let current_ver = fs::read_to_string(resource_folder.join("bundle_version")).unwrap_or_else(|_| String::from("0.0.0"));
+    let resource_folder = crate::utils::resources_dir()?;
+    let current_ver = std::fs::read_to_string(resource_folder.join("bundle_version")).unwrap_or_else(|_| String::from("0.0.0"));
 
     let parsed_current_ver = semver::Version::parse(current_ver.trim()).context("can't parse current bundle version")?;
     let parsed_new_ver = semver::Version::parse(new_ver.trim()).context("can't parse remote bundle version")?;
 
     if parsed_new_ver > parsed_current_ver {
         let new_js = string_download(constants::JS_BUNDLE_URL)?;
-        utils::atomic_write(&resource_folder.join("bundle.js"), &new_js)?;
-        utils::atomic_write(&resource_folder.join("bundle_version"), &new_ver)?;
-        *crate::JS_VERSION.lock().unwrap() = new_ver;
+        crate::utils::atomic_write(&resource_folder.join("bundle.js"), &new_js)?;
+        crate::utils::atomic_write(&resource_folder.join("bundle_version"), &new_ver)?;
         Ok(Some(new_js))
     } else {
-        *crate::JS_VERSION.lock().unwrap() = current_ver;
         Ok(None)
     }
 }
 
-pub fn check_major_update() -> anyhow::Result<()> {
+#[cfg(feature = "auto-update")]
+fn check_major_update() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+
     let buf = string_download(constants::UPDATE_URL)?;
     let json = serde_json::from_str::<serde_json::Value>(&buf).context("failed to parse update release JSON")?;
     let newest_version = json["tag_name"].as_str().context("release JSON missing tag_name")?;
@@ -105,10 +112,10 @@ pub fn check_major_update() -> anyhow::Result<()> {
         .as_str()
         .context("release JSON missing asset download URL")?;
 
-    let output_path = utils::exe_dir()?.join(format!("version.{}.msi", newest_version));
+    let output_path = crate::utils::exe_dir()?.join(format!("version.{}.msi", newest_version));
     let res = ureq::get(download_url).call().with_context(|| format!("failed to download {download_url}"))?;
-    let mut file = fs::File::create(&output_path).with_context(|| format!("failed to create {}", output_path.display()))?;
-    io::copy(&mut res.into_body().as_reader(), &mut file)?;
+    let mut file = std::fs::File::create(&output_path).with_context(|| format!("failed to create {}", output_path.display()))?;
+    std::io::copy(&mut res.into_body().as_reader(), &mut file)?;
     drop(file);
 
     unsafe {
@@ -132,10 +139,11 @@ pub fn check_major_update() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn installer_cleanup() -> anyhow::Result<()> {
-    let exe_dir = utils::exe_dir()?;
+#[cfg(feature = "packaged")]
+fn installer_cleanup() -> anyhow::Result<()> {
+    let exe_dir = crate::utils::exe_dir()?;
 
-    for entry in fs::read_dir(&exe_dir)? {
+    for entry in std::fs::read_dir(&exe_dir)? {
         let entry = entry?;
         let path = entry.path();
 
@@ -143,16 +151,19 @@ pub fn installer_cleanup() -> anyhow::Result<()> {
             && let Some(extension) = path.extension()
             && extension.eq_ignore_ascii_case("msi")
         {
-            fs::remove_file(&path).ok();
+            std::fs::remove_file(&path).ok();
         }
     }
     Ok(())
 }
 
-pub fn set_panic_hook() -> anyhow::Result<()> {
-    let log_file_path = utils::exe_dir()?.join("crash_log.txt");
+#[cfg(feature = "packaged")]
+fn set_panic_hook() -> anyhow::Result<()> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
 
-    panic::set_hook(Box::new(move |panic_info| {
+    let log_file_path = crate::utils::exe_dir()?.join("crash_log.txt");
+
+    std::panic::set_hook(Box::new(move |panic_info| {
         let crash_message = format!(
             "Location: {}\n\
             Message: {}\n\
@@ -164,10 +175,10 @@ pub fn set_panic_hook() -> anyhow::Result<()> {
                 .map(|s| s.as_str())
                 .or_else(|| panic_info.payload().downcast_ref::<&str>().copied())
                 .unwrap_or("<unknown>"),
-            backtrace::Backtrace::force_capture()
+            std::backtrace::Backtrace::force_capture()
         );
 
-        fs::write(&log_file_path, &crash_message).ok();
+        std::fs::write(&log_file_path, &crash_message).ok();
 
         unsafe {
             let result = MessageBoxW(
