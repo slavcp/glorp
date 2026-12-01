@@ -1,12 +1,12 @@
 [package]
 name = "glorp"
-version = "0.9.3"
+version = "0.9.4"
 description = "krunker"
 authors = ["slav"]
 edition = "2024"
 
 [package.metadata]
-js_bundle_version = "0.2.5"
+js_bundle_version = "0.2.6"
 
 [workspace]
 members = ["crates/*"]
