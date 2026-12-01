@@ -62,6 +62,7 @@ pub const DEFAULT_BLOCKLIST: &str = r#"[
   "*://user-assets.krunker.io/61823/model.obj*"
 ]"#;
 
+// --enable-unsafe-swiftshader is required on Chromium 148+ so gpu_init preloads vk_swiftshader.dll (render.dll)
 pub const DEFAULT_FLAGS: &str = r#"[
   "--disable-features=NativeNotifications,MediaRouter,msSmartScreenProtection,CalculateNativeWinOcclusion,UseEcoQoSForBackgroundProcess,ThrottleMainFrameTo60Hz,IntensiveWakeUpThrottling,DeferRendererTasksAfterInput",
   "--enable-features=DXGIWaitableSwapChain,DXGISwapChainPresentInterval0",
@@ -71,6 +72,7 @@ pub const DEFAULT_FLAGS: &str = r#"[
   "--enable-gpu-rasterization",
   "--enable-webgl-draft-extensions",
   "--enable-unsafe-webgpu",
+  "--enable-unsafe-swiftshader",
   "--disable-2d-canvas-clip-aa",
   "--disable-composited-antialiasing",
   "--disable-software-rasterizer",
