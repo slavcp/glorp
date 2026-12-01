@@ -223,11 +223,20 @@ pub fn capture_on_present(swapchain: *mut c_void) {
 
     if let Ok(mut guard) = CAPTURE.lock() {
         let Some(c) = guard.as_mut() else { return };
+        let now = Instant::now();
 
         if let Some((_, expires)) = c.previous.as_ref()
-            && Instant::now() >= *expires
+            && now >= *expires
         {
             c.previous = None;
+        }
+
+        let sc_ptr = swapchain as usize;
+        if let Some(main_sc) = c.main_swapchain
+            && sc_ptr != main_sc
+            && now.duration_since(c.last_main_present) < SWAPCHAIN_SWITCH_MAIN_TIMEOUT
+        {
+            return;
         }
 
         // Learn active dims/format from the live back buffer. We borrow (not own) the WebView2
@@ -248,9 +257,7 @@ pub fn capture_on_present(swapchain: *mut c_void) {
             return;
         }
 
-        let sc_ptr = swapchain as usize;
         let mut switched_swapchain = false;
-
         if let Some(main_sc) = c.main_swapchain {
             if sc_ptr != main_sc {
                 let timeout = if w >= 600 && h >= 600 {
@@ -258,7 +265,7 @@ pub fn capture_on_present(swapchain: *mut c_void) {
                 } else {
                     SWAPCHAIN_SWITCH_POPUP_TIMEOUT
                 };
-                if c.last_main_present.elapsed() < timeout {
+                if now.duration_since(c.last_main_present) < timeout {
                     return;
                 }
                 crate::debug_print!("capture: main swapchain silent, updating to {sc_ptr:#x} ({w}x{h})");
@@ -269,7 +276,7 @@ pub fn capture_on_present(swapchain: *mut c_void) {
             c.main_swapchain = Some(sc_ptr);
         }
 
-        c.last_main_present = Instant::now();
+        c.last_main_present = now;
 
         // Device must be the real one; lazily fetch from the swap chain if not yet known.
         if c.device.is_none()
@@ -279,24 +286,24 @@ pub fn capture_on_present(swapchain: *mut c_void) {
             c.context = None;
         }
 
-        let Some(device) = c.device.clone() else { return };
+        let Some(device) = c.device.as_ref() else { return };
         if c.context.is_none()
             && let Ok(ctx) = unsafe { device.GetImmediateContext() }
         {
             c.context = Some(ctx);
         }
-        let Some(context) = c.context.clone() else { return };
+        let Some(context) = c.context.as_ref() else { return };
 
         let need_new_tex = switched_swapchain || c.current.is_none() || c.cached_w != w || c.cached_h != h || c.cached_format != fmt;
         let mut publish_gen = None;
 
         if need_new_tex {
             let tex_gen = c.next_tex_gen;
-            match create_shared_slot(&device, c.pid, tex_gen, w, h, fmt) {
+            match create_shared_slot(device, c.pid, tex_gen, w, h, fmt) {
                 Ok(slot) => {
                     // Keep the outgoing generation alive briefly so an in-flight OBS open does not drop a frame.
                     if let Some(old) = c.current.replace(slot) {
-                        c.previous = Some((old, Instant::now() + PREVIOUS_TEX_GRACE));
+                        c.previous = Some((old, now + PREVIOUS_TEX_GRACE));
                     }
                     c.next_tex_gen = tex_gen + 1;
                     c.cached_w = w;
