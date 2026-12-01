@@ -22,6 +22,29 @@ export const minifyHTML = {
 	},
 };
 
+export const bundleQueueScript = {
+	name: "bundleQueueScript",
+	setup(pluginBuild) {
+		pluginBuild.onLoad({ filter: /[/\\]queue\.js$/ }, async (args) => {
+			const result = await build({
+				entryPoints: [args.path],
+				bundle: true,
+				minify: true,
+				write: false,
+				format: "iife",
+				treeShaking: true,
+				minifyWhitespace: true,
+				minifySyntax: true,
+				ignoreAnnotations: true,
+				loader: {
+					".mp3": "binary",
+				},
+			});
+			return { loader: "text", contents: result.outputFiles[0].text };
+		});
+	},
+};
+
 console.log("Starting esbuild process...");
 await build({
 	entryPoints: ["./src/frontend/main.js"],
@@ -37,7 +60,7 @@ await build({
 		".mp3": "binary",
 	},
 	outfile: "./target/bundle.js",
-	plugins: [minifyHTML, minifyCSS],
+	plugins: [minifyHTML, minifyCSS, bundleQueueScript],
 })
 	.then(() => {
 		console.log("Build completed successfully!");

@@ -1,5 +1,3 @@
-import matchFoundSound from "../components/queue/matchFound.mp3";
-
 const externalQueue = document.createElement("button");
 
 externalQueue.textContent = "open_in_new";
@@ -55,10 +53,9 @@ async function openExtQueue() {
 		allRegions,
 		token,
 		region,
-		sound: matchFoundSound,
 	};
 
-	const [{ default: html }, { default: css }, { initQueue }] = await Promise.all([
+	const [{ default: html }, { default: css }, { default: script }] = await Promise.all([
 		import("../components/queue/queue.html"),
 		import("../components/queue/queue.css"),
 		import("../components/queue/queue.js"),
@@ -69,5 +66,7 @@ async function openExtQueue() {
 	style.textContent = css;
 	queueWindow.document.head.append(style);
 	queueWindow.document.body.innerHTML = html;
-	initQueue(queueWindow);
+	const scriptEl = queueWindow.document.createElement("script");
+	scriptEl.textContent = script;
+	queueWindow.document.head.append(scriptEl);
 }
