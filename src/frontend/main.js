@@ -1,4 +1,5 @@
 import styles from "./components/base.css";
+import { setMoveListenersPaused } from "./modules/pauseMoveEvents.js";
 import "./utils.js";
 
 const dispatchEvent = EventTarget.prototype.dispatchEvent;
@@ -27,6 +28,10 @@ window.glorp = new Promise((resolve) => {
 	window.chrome.webview.postMessage({ type: "get-info" });
 }).then((data) => {
 	data.handleMouseWheel = handleMouseWheel;
+	if (data.settings) {
+		data.settings.toggleRawInput = (enabled) =>
+			setMoveListenersPaused(Boolean(document.pointerLockElement) && Boolean(enabled));
+	}
 	window.glorp = data;
 	return data;
 });
@@ -58,7 +63,10 @@ document.addEventListener(
 		});
 
 		document.addEventListener("pointerlockchange", () => {
-			if (!document.pointerLockElement) {
+			const locked = Boolean(document.pointerLockElement);
+			setMoveListenersPaused(locked && Boolean(window.glorp?.settings?.data?.rawInput));
+
+			if (!locked) {
 				window.chrome.webview.postMessage({ type: "drag", value: true });
 				window.chrome.webview.postMessage({ type: "throttle", status: "menu" });
 			} else {

@@ -50,6 +50,10 @@ window.glorp.settings.changeSetting = (id, value, slider) => {
 		debounceTimers.set(
 			id,
 			setTimeout(() => {
+				const toggleFunctionName = `toggle${id.charAt(0).toUpperCase() + id.slice(1)}`;
+				const toggleFn = window.glorp.settings[toggleFunctionName];
+				if (typeof toggleFn === "function") toggleFn(value);
+
 				window.glorp.settings.data[id] = value;
 				window.chrome.webview.postMessage({ type: "set-config", setting: id, value });
 				debounceTimers.delete(id);
