@@ -144,15 +144,15 @@ class AccountManager {
 	updateAccounts() {
 		const accountContainer = document.querySelector("#accountContainer");
 		if (!accountContainer) return;
-		accountContainer.replaceChildren();
 
-		for (const account of this.accounts) {
+		const nodes = this.accounts.map((account) => {
 			const accountHolder = document.createElement("div");
 			accountHolder.classList.add("accountHolder");
 			accountHolder.style.color = account.color;
 			accountHolder.textContent = this.decode(account.username);
-			accountContainer.append(accountHolder);
-		}
+			return accountHolder;
+		});
+		accountContainer.replaceChildren(...nodes);
 	}
 
 	removeWindow() {
@@ -163,6 +163,7 @@ class AccountManager {
 
 	createMenu = () => {
 		import("../components/accountManager.html").then((html) => {
+			this.removeWindow();
 			this.container.innerHTML = html.default;
 			document.body.append(this.container);
 			this.updateAccounts();

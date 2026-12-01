@@ -3,6 +3,7 @@ class ShowPing {
 		this.win = window.windows?.[22];
 		if (!this.win?.genList) return;
 		this.originalGenList = this.win.genList;
+		this.parser = new DOMParser();
 
 		window.glorp.settings.toggleShowPing = (enabled) => this.toggle(enabled);
 
@@ -18,8 +19,7 @@ class ShowPing {
 	modifiedGenList(...args) {
 		const htmlString = this.originalGenList.apply(this.win, args);
 
-		const parser = new DOMParser();
-		const doc = parser.parseFromString(htmlString, "text/html");
+		const doc = this.parser.parseFromString(htmlString, "text/html");
 		const pingIcons = doc.querySelectorAll(".pListPing.material-icons");
 
 		for (const icon of pingIcons) {

@@ -125,8 +125,7 @@ class SettingsManager {
 		});
 	}
 
-	searchMatches(setting) {
-		const query = (this.settingsWindow.settingSearch || "").toLowerCase();
+	searchMatches(setting, query) {
 		return (setting.name || "").toLowerCase().includes(query) || (setting.category || "").toLowerCase().includes(query);
 	}
 
@@ -163,20 +162,14 @@ class SettingsManager {
 	}
 
 	getCSettings() {
-		if (
-			this.settingsWindow.tabs.advanced.length !== this.settingsWindow.tabIndex + 1 &&
-			!this.settingsWindow.settingSearch
-		)
-			return "";
+		const query = (this.settingsWindow.settingSearch || "").toLowerCase();
+		if (this.settingsWindow.tabs.advanced.length !== this.settingsWindow.tabIndex + 1 && !query) return "";
 
-		let tempHTML = "<div class='glorpSettings'>";
+		let tempHTML = "";
 		let previousCategory = null;
 
-		for (const entry of Object.keys(cSettings)) {
-			const setting = cSettings[entry];
-			setting.html = this.generateHtml(setting);
-
-			if (this.settingsWindow.settingSearch && !this.searchMatches(setting)) continue;
+		for (const setting of Object.values(cSettings)) {
+			if (query && !this.searchMatches(setting, query)) continue;
 
 			if (previousCategory !== setting.category) {
 				if (previousCategory) tempHTML += "</div>";
@@ -191,10 +184,10 @@ class SettingsManager {
 								${setting.name}
 								${setting.needsRestart ? ' <span style="color: #eb5656" title="Requires Restart">*</span>' : ""}
 								${setting.needsRefresh ? ' <span style="color: #3244a8" title="Requires Refresh">*</span>' : ""}
-								${setting.html}</div>`;
+								${this.generateHtml(setting)}</div>`;
 		}
 
-		return tempHTML ? `${tempHTML}</div></div></div>` : "";
+		return tempHTML ? `<div class='glorpSettings'>${tempHTML}</div></div></div>` : "";
 	}
 }
 

@@ -1,6 +1,8 @@
 class HsSound {
 	constructor() {
-		this.originalPlay = () => {};
+		this.originalPlay = null;
+		this.enabled = true;
+		this.retryTimer = null;
 		this.observer = new MutationObserver((mutations) => this.parseChat(mutations));
 		window.glorp.settings.toggleHsSound = (enabled) => this.toggle(enabled);
 
@@ -8,14 +10,28 @@ class HsSound {
 	}
 
 	setupSoundHook() {
+		if (!this.enabled) return;
 		if (window.SOUND?.play) {
+			this.retryTimer = null;
 			this.originalPlay = window.SOUND.play;
 			this.toggle(true);
-		} else setTimeout(() => this.setupSoundHook(), 100);
+		} else {
+			this.retryTimer = setTimeout(() => this.setupSoundHook(), 100);
+		}
 	}
 
 	toggle(enabled) {
+		this.enabled = enabled;
+		if (this.retryTimer) {
+			clearTimeout(this.retryTimer);
+			this.retryTimer = null;
+		}
+
 		if (enabled) {
+			if (!this.originalPlay) {
+				this.setupSoundHook();
+				return;
+			}
 			const chatList = document.querySelector("#chatList");
 			if (chatList) {
 				this.observer.observe(chatList, {
@@ -28,7 +44,7 @@ class HsSound {
 				return self.originalPlay.call(window.SOUND, soundName, volume, loop);
 			};
 		} else {
-			window.SOUND.play = this.originalPlay;
+			if (this.originalPlay && window.SOUND) window.SOUND.play = this.originalPlay;
 			this.observer.disconnect();
 		}
 	}
@@ -43,9 +59,8 @@ class HsSound {
 				const messageSpan = newNode.querySelector("span.chatMsg");
 				if (!messageSpan) continue;
 
-				const coloredSpans = messageSpan.querySelectorAll("span[style*='color:#'], span[style*='color: rgb']");
-				if (coloredSpans.length <= 0) continue;
-				const firstColoredSpan = coloredSpans[0];
+				const firstColoredSpan = messageSpan.querySelector("span[style*='color:#'], span[style*='color: rgb']");
+				if (!firstColoredSpan) continue;
 				const spanColor = firstColoredSpan.style.color.trim().toLowerCase();
 				const spanText = firstColoredSpan.textContent.trim();
 

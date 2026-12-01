@@ -144,11 +144,14 @@ function stopNotificationSound() {
 }
 
 function updateCooldownTimer(seconds) {
+	clearTimeout(cooldownTimeout);
+	cooldownTimeout = null;
 	const endTime = Date.now() + seconds;
 
 	function updateDisplay() {
 		const remainingSeconds = Math.ceil((endTime - Date.now()) / 1000);
 		if (remainingSeconds <= 0) {
+			cooldownTimeout = null;
 			queueStatus.textContent = "Ready";
 			queueStatus.classList.remove("active");
 			statusArea.classList.remove("active");
@@ -182,6 +185,9 @@ function matchFound(mapId, rawRegion) {
 	const foundMapName = Object.entries(MAPS).find(([, data]) => data.number === parsedMapId)?.[0] ?? "unknown";
 	foundRegion.textContent = `${regionName}, ${foundMapName}`;
 
+	clearInterval(countdownInterval);
+	countdownInterval = null;
+
 	const duration = 60;
 	const startTime = Date.now();
 	countdownInterval = setInterval(() => {
@@ -191,6 +197,7 @@ function matchFound(mapId, rawRegion) {
 
 		if (remaining <= 0) {
 			clearInterval(countdownInterval);
+			countdownInterval = null;
 			matchPopupOverlay.classList.remove("active");
 		}
 	}, 1000);
@@ -258,10 +265,13 @@ function startQueue() {
 				break;
 			case "ERROR":
 				if (data.payload.code === "COOLDOWN") {
-					queueConnection.close();
-					isQueued = false;
-					isConnecting = false;
-					queueButton.disabled = false;
+					const socket = queueConnection;
+					if (socket) {
+						socket.onclose = null;
+						socket.onerror = null;
+						socket.close();
+					}
+					resetQueueUI();
 					updateCooldownTimer(data.payload.payload.cooldown);
 				}
 				break;
@@ -352,6 +362,7 @@ queueButton.onclick = async () => {
 
 closeButton.onclick = () => {
 	clearInterval(countdownInterval);
+	countdownInterval = null;
 	matchPopupOverlay.classList.remove("active");
 	stopNotificationSound();
 };
