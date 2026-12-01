@@ -3,12 +3,18 @@ use anyhow::Context;
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use glorp_common::{SharedTimingState, debug_print};
 use std::{
+    path::Path,
     process,
     sync::{Arc, Mutex, atomic::Ordering},
 };
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
-    Win32::{Foundation::*, UI::Shell::SHCreateMemStream, UI::WindowsAndMessaging::*},
+    Win32::{
+        Foundation::*,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        UI::Shell::*,
+        UI::WindowsAndMessaging::*,
+    },
     core::*,
 };
 
@@ -26,6 +32,12 @@ enum ClientMessage {
     RpcUpdate { mode: String, map: String },
     ToggleRboost { value: bool },
     Ping,
+}
+
+struct PendingDownload {
+    args: ICoreWebView2DownloadStartingEventArgs,
+    deferral: ICoreWebView2Deferral,
+    default_path: String,
 }
 
 pub fn post_json<T: serde::Serialize>(webview: &ICoreWebView2, payload: &T) -> anyhow::Result<()> {
@@ -86,13 +98,95 @@ pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWe
             }
         }
 
+        let response = unsafe { env_clone.CreateWebResourceResponse(None, 403, w!("Forbidden"), w!(""))? };
         unsafe {
-            request.SetUri(PCWSTR::null())?;
+            args.SetResponse(Some(&response))?;
         }
         Ok(())
     }));
 
     unsafe { webview.add_WebResourceRequested(&handler, token)? };
+    Ok(())
+}
+
+fn prompt_save_path(hwnd: HWND, default_path: &str) -> anyhow::Result<Option<String>> {
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        let options = dialog.GetOptions()?;
+        dialog.SetOptions(options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR)?;
+
+        let path = Path::new(default_path);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(parent.as_os_str()), None)
+        {
+            let _ = dialog.SetDefaultFolder(&folder);
+        }
+        if let Some(file_name) = path.file_name() {
+            let _ = dialog.SetFileName(&HSTRING::from(file_name));
+        }
+        if let Some(ext) = path.extension() {
+            let _ = dialog.SetDefaultExtension(&HSTRING::from(ext));
+        }
+
+        match dialog.Show(Some(hwnd)) {
+            Ok(()) => {
+                let item = dialog.GetResult()?;
+                let chosen_raw = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                Ok(Some(take_pwstr(chosen_raw)))
+            }
+            Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+pub fn handle_download_prompt(hwnd: HWND, pending_ptr: usize) {
+    if pending_ptr == 0 {
+        return;
+    }
+    let pending = unsafe { Box::from_raw(pending_ptr as *mut PendingDownload) };
+    match prompt_save_path(hwnd, &pending.default_path) {
+        Ok(Some(chosen_path)) => unsafe {
+            let _ = pending.args.SetResultFilePath(&HSTRING::from(&chosen_path));
+            let _ = pending.args.SetHandled(true);
+        },
+        Ok(None) => unsafe {
+            let _ = pending.args.SetCancel(true);
+        },
+        Err(e) => eprintln!("failed to open save file dialog: {e:#}"),
+    }
+    let _ = unsafe { pending.deferral.Complete() };
+}
+
+pub fn set_download_starting_handler(webview: &ICoreWebView2, hwnd: HWND, token: &mut i64) -> anyhow::Result<()> {
+    let webview4 = webview.cast::<ICoreWebView2_4>()?;
+    let hwnd_raw = hwnd.0 as usize;
+    let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut raw_path = PWSTR::null();
+        unsafe { args.ResultFilePath(&mut raw_path)? };
+        let default_path = take_pwstr(raw_path);
+        let deferral = unsafe { args.GetDeferral()? };
+
+        let pending = Box::into_raw(Box::new(PendingDownload { args, deferral, default_path }));
+        if unsafe {
+            PostMessageW(
+                Some(HWND(hwnd_raw as *mut _)),
+                crate::constants::WM_DOWNLOAD_PROMPT,
+                WPARAM(pending as usize),
+                LPARAM(0),
+            )
+        }
+        .is_err()
+        {
+            let pending = unsafe { Box::from_raw(pending) };
+            let _ = unsafe { pending.deferral.Complete() };
+        }
+        Ok(())
+    }));
+    unsafe { webview4.add_DownloadStarting(&handler, token)? };
     Ok(())
 }
 
@@ -152,6 +246,7 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
         let deferral = utils::UnsafeSend::new(deferral);
         let env_for_creation = env_clone.clone();
         let env_for_handler = utils::UnsafeSend::new(env_clone.clone());
+        let hwnd_raw = hwnd.0 as usize;
         window::create_core_webview2_controller_async(hwnd, env_for_creation, window_state, move |controller| {
             let res: anyhow::Result<()> = (|| {
                 let controller = controller?;
@@ -166,7 +261,7 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
                 unsafe {
                     args.take().SetNewWindow(&webview)?;
                 }
-                set_handlers(&webview, &env_for_handler)?;
+                set_handlers(&webview, &env_for_handler, HWND(hwnd_raw as *mut _))?;
                 Ok(())
             })();
 
@@ -183,7 +278,7 @@ pub fn set_new_window_requested_handler(webview: &ICoreWebView2, env: &ICoreWebV
     Ok(())
 }
 
-pub fn set_handlers<T: utils::EnvironmentRef>(webview: &ICoreWebView2, env_wrapper: &T) -> anyhow::Result<()> {
+pub fn set_handlers<T: utils::EnvironmentRef>(webview: &ICoreWebView2, env_wrapper: &T, hwnd: HWND) -> anyhow::Result<()> {
     let env: &ICoreWebView2Environment = env_wrapper.env_ref();
     let mut token = 0i64;
 
@@ -196,6 +291,7 @@ pub fn set_handlers<T: utils::EnvironmentRef>(webview: &ICoreWebView2, env_wrapp
     }
 
     set_web_resource_requested_handler(webview, env, &mut token)?;
+    set_download_starting_handler(webview, hwnd, &mut token)?;
     set_new_window_requested_handler(webview, env, &mut token)?;
     Ok(())
 }
@@ -277,10 +373,9 @@ pub fn handle_web_message(
             let setting = if status == "game" { "throttle" } else { "inMenuThrottle" };
             utils::set_cpu_throttling(webview, config(setting, 1.0))?;
         }
-        ClientMessage::Close => {
-            main_window.save_state();
-            unsafe { PostQuitMessage(0) };
-        }
+        ClientMessage::Close => unsafe {
+            PostMessageW(Some(main_window.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+        },
         ClientMessage::ClearCache => {
             // keep dedupe cache in sync
             utils::set_cpu_throttling(webview, 1.0)?;

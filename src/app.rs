@@ -6,13 +6,14 @@ use glorp_common::{FRAME_TIMING_NAME, SharedTimingState};
 use std::{
     fs,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Memory::*;
+use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows::core::*;
 
 pub fn init_fs() -> anyhow::Result<()> {
@@ -28,6 +29,38 @@ pub fn init_fs() -> anyhow::Result<()> {
 }
 
 pub(crate) static SHARED_STATS_PTR: AtomicU64 = AtomicU64::new(0);
+static LAST_RENDER_STATS: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+static SCRIPT_ID: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+
+pub fn publish_render_stats(webview: &ICoreWebView2) {
+    let ptr = SHARED_STATS_PTR.load(Ordering::SeqCst);
+    if ptr == 0 {
+        return;
+    }
+    let shared = unsafe { &*(ptr as *const SharedTimingState) };
+    let fps = shared.fps.load(Ordering::Relaxed);
+    let frame_ns = shared.frame_ns.load(Ordering::Relaxed);
+    let current = (fps, frame_ns);
+
+    let mut last = LAST_RENDER_STATS.lock().unwrap();
+    if fps > 0 && *last != Some(current) {
+        *last = Some(current);
+        let _ = handlers::post_json(webview, &serde_json::json!({ "fpsInfo": fps }));
+    }
+}
+
+pub fn replace_js_bundle(webview: &ICoreWebView2, js_content: &str) {
+    let script_id = SCRIPT_ID.lock().unwrap();
+    println!("updating js, {}", *script_id);
+
+    let old_script_str = utils::create_utf_string(&*script_id);
+    let new_script_str = utils::create_utf_string(js_content);
+
+    unsafe {
+        let _ = webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(old_script_str.as_ptr()));
+        let _ = webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(new_script_str.as_ptr()), None);
+    }
+}
 
 fn load_js_bundle() -> String {
     #[cfg(feature = "auto-update")]
@@ -116,7 +149,7 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
     let js_bundle = load_js_bundle();
     if !js_bundle.is_empty() {
         let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
-            *crate::SCRIPT_ID.lock().unwrap() = id;
+            *SCRIPT_ID.lock().unwrap() = id;
             Ok(())
         }));
         unsafe {
@@ -127,7 +160,7 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
         }
     }
 
-    handlers::set_handlers(&main_window.webview, &main_window.env).context("set_handlers")?;
+    handlers::set_handlers(&main_window.webview, &main_window.env, main_window.hwnd).context("set_handlers")?;
 
     unsafe {
         main_window
@@ -208,6 +241,13 @@ pub fn create_main_window(env: Option<ICoreWebView2Environment>) -> anyhow::Resu
             .clone()
             .add_AcceleratorKeyPressed(&accelerator_handler, &mut accelerator_token)
             .context("add_AcceleratorKeyPressed")?;
+        main_window.controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC).context("MoveFocus")?;
+    }
+
+    if config("renderStats", false) {
+        unsafe {
+            SetTimer(None, 1, 100, None);
+        }
     }
 
     Ok(main_window_)

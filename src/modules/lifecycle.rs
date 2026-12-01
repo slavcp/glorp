@@ -4,13 +4,54 @@ use crate::{
     utils::{self, create_utf_string},
 };
 use anyhow::Context;
-use std::{backtrace, env, ffi::c_void, fs, io, io::Read, panic, process};
+use std::{backtrace, env, ffi::c_void, fs, io, io::Read, panic, process, sync::mpsc};
 use windows::{
     Win32::Foundation::*,
     Win32::System::{DataExchange::COPYDATASTRUCT, Threading::CreateMutexW},
     Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::*},
     core::*,
 };
+
+pub fn init_packaged() {
+    #[cfg(feature = "packaged")]
+    {
+        if let Err(e) = set_panic_hook() {
+            eprintln!("failed to set panic hook: {e:#}");
+        }
+        if let Err(e) = installer_cleanup() {
+            eprintln!("failed to clean up installer files: {e:#}");
+        }
+    }
+}
+
+pub fn start_update_checker() -> Option<mpsc::Receiver<String>> {
+    #[cfg(feature = "auto-update")]
+    {
+        if !utils::config("checkUpdates", true) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel::<String>();
+        let main_thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        std::thread::spawn(move || {
+            if let Err(e) = check_major_update() {
+                eprintln!("major update check failed: {e:#}");
+            }
+            match check_minor_update() {
+                Ok(Some(new_js)) => {
+                    tx.send(new_js).ok();
+                    unsafe {
+                        let _ = PostThreadMessageW(main_thread_id, constants::WM_MINOR_UPDATE_READY, WPARAM(0), LPARAM(0));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("minor update check failed: {e:#}"),
+            }
+        });
+        Some(rx)
+    }
+    #[cfg(not(feature = "auto-update"))]
+    None
+}
 
 pub fn read_js_bundle() -> anyhow::Result<String> {
     let frontend_path = utils::resources_dir()?.join("bundle.js");

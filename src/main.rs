@@ -1,10 +1,9 @@
 #![cfg_attr(feature = "packaged", windows_subsystem = "windows")]
-use glorp_common::SharedTimingState;
 use std::{
-    env, sync,
-    sync::{LazyLock, Mutex, atomic::Ordering},
+    env,
+    sync::{LazyLock, Mutex},
 };
-use windows::{Win32::UI::WindowsAndMessaging::*, core::*};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod app;
 mod config;
@@ -31,7 +30,6 @@ static CONFIG: LazyLock<Mutex<config::Config>> = LazyLock::new(|| {
     }))
 });
 static JS_VERSION: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new("0.0.0".to_string()));
-static SCRIPT_ID: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
 fn run() -> anyhow::Result<()> {
     if modules::obs::handle_cli_flags()? {
@@ -39,83 +37,29 @@ fn run() -> anyhow::Result<()> {
     }
 
     modules::lifecycle::register_instance();
-    #[cfg(feature = "packaged")]
-    {
-        if let Err(e) = modules::lifecycle::set_panic_hook() {
-            eprintln!("failed to set panic hook: {e:#}");
-        }
-        if let Err(e) = modules::lifecycle::installer_cleanup() {
-            eprintln!("failed to clean up installer files: {e:#}");
-        }
-    }
+    modules::lifecycle::init_packaged();
 
     app::init_fs()?;
+    std::thread::spawn(modules::obs::sync_plugin);
 
     let window = app::create_main_window(None)?;
-    let (_tx, rx) = sync::mpsc::channel::<String>();
-    #[cfg(feature = "auto-update")]
-    {
-        use utils::config;
-        use windows::Win32::Foundation::{LPARAM, WPARAM};
-        let main_thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        if config("checkUpdates", true) {
-            std::thread::spawn(move || {
-                if let Err(e) = modules::lifecycle::check_major_update() {
-                    eprintln!("major update check failed: {e:#}");
-                }
-                match modules::lifecycle::check_minor_update() {
-                    Ok(Some(new_js)) => {
-                        _tx.send(new_js).ok();
-                        unsafe {
-                            let _ = PostThreadMessageW(main_thread_id, constants::WM_MINOR_UPDATE_READY, WPARAM(0), LPARAM(0));
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("minor update check failed: {e:#}"),
-                }
-            });
-        }
-    }
-    if utils::config("renderStats", false) {
-        unsafe {
-            SetTimer(None, 1, 100, None);
-        }
-    }
-    let mut last_render_stats: Option<(u64, u64)> = None;
-    let mut msg: MSG = MSG::default();
+    let update_rx = modules::lifecycle::start_update_checker();
+
+    let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0).into() } {
         unsafe {
             _ = TranslateMessage(&msg);
         }
 
         if msg.message == constants::WM_MINOR_UPDATE_READY
+            && let Some(rx) = update_rx.as_ref()
             && let Ok(js_content) = rx.try_recv()
         {
-            let script_id = SCRIPT_ID.lock().unwrap();
-            println!("updating js, {}", *script_id);
-
-            let old_script_str = utils::create_utf_string(&*script_id);
-            let new_script_str = utils::create_utf_string(js_content);
-
-            unsafe {
-                let _ = window.webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(old_script_str.as_ptr()));
-                let _ = window.webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(new_script_str.as_ptr()), None);
-            }
+            app::replace_js_bundle(&window.webview, &js_content);
         }
 
         if msg.message == WM_TIMER {
-            let ptr = app::SHARED_STATS_PTR.load(Ordering::SeqCst);
-            if ptr != 0 {
-                let shared = unsafe { &*(ptr as *const SharedTimingState) };
-                let fps = shared.fps.load(Ordering::Relaxed);
-                let frame_ns = shared.frame_ns.load(Ordering::Relaxed);
-                let current = (fps, frame_ns);
-
-                if fps > 0 && last_render_stats != Some(current) {
-                    last_render_stats = Some(current);
-                    let _ = handlers::post_json(&window.webview, &serde_json::json!({ "fpsInfo": fps }));
-                }
-            }
+            app::publish_render_stats(&window.webview);
         }
 
         unsafe {

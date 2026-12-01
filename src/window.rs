@@ -517,7 +517,14 @@ pub fn set_wv_settings(webview: &ICoreWebView2, controller: &ICoreWebView2Contro
         webview2_settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
         webview2_settings.SetAreDefaultContextMenusEnabled(false)?;
         webview2_settings.SetIsZoomControlEnabled(false)?;
-        webview2_settings.SetUserAgent(w!("Electron"))?;
+
+        let mut raw_ua = PWSTR::null();
+        webview2_settings.UserAgent(&mut raw_ua)?;
+        let default_ua = take_pwstr(raw_ua);
+        if !default_ua.contains("Electron") {
+            let ua = HSTRING::from(format!("{default_ua} Electron"));
+            webview2_settings.SetUserAgent(&ua)?;
+        }
     }
     Ok(())
 }
@@ -569,6 +576,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             crate::constants::WM_PING_RESULT if !window.is_subwindow => {
                 let _ = handlers::post_json(&window.webview, &serde_json::json!({ "pingInfo": wparam.0 }));
+            }
+            crate::constants::WM_DOWNLOAD_PROMPT => {
+                handlers::handle_download_prompt(hwnd, wparam.0);
             }
             WM_COPYDATA => {
                 if !window.is_subwindow {
