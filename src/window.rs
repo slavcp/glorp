@@ -255,11 +255,10 @@ pub fn create_window(start_mode: &str, is_subwindow: bool, init_state: Option<Wi
             w!("krunker_webview")
         };
         let register_once = if is_subwindow { &REGISTER_SUB_CLASS } else { &REGISTER_MAIN_CLASS };
-        let icon = match LoadIconW(Some(hinstance), w!("icon")) {
-            Ok(icon) => icon,
-            Err(_) => LoadIconW(None, IDI_APPLICATION)?,
-        };
         register_once.call_once(|| {
+            let icon = LoadIconW(Some(hinstance), w!("icon"))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                .unwrap_or_default();
             let wc = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(wnd_proc),
@@ -562,13 +561,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let bounds = RECT {
                     left: 0,
                     top: 0,
-                    right: utils::LOWORD(lparam.0 as usize) as i32,
-                    bottom: utils::HIWORD(lparam.0 as usize) as i32,
+                    right: utils::loword(lparam.0 as usize) as i32,
+                    bottom: utils::hiword(lparam.0 as usize) as i32,
                 };
                 let _ = window.controller.SetBounds(bounds);
             }
             WM_MOUSEWHEEL if !window.is_subwindow => {
-                let delta = (utils::HIWORD(wparam.0) as i16) as i32;
+                let delta = (utils::hiword(wparam.0) as i16) as i32;
                 if delta != 0 {
                     let scroll_amount = delta as f32 / WHEEL_DELTA as f32;
                     let _ = handlers::post_json(&window.webview, &serde_json::json!({ "mouseWheel": scroll_amount }));
@@ -600,9 +599,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             WM_DESTROY => {
+                if !window.is_subwindow {
+                    let _ = KillTimer(Some(hwnd), 1);
+                }
                 let _ = window.controller.Close();
                 window.save_state();
 
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(window_data_ptr));
                 if WINDOW_COUNT.fetch_sub(1, Ordering::SeqCst) == 1 {
                     PostQuitMessage(0);

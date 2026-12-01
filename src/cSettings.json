@@ -262,6 +262,6 @@
 		"category": "Tweaks",
 		"defaultValue": "High",
 		"needsRestart": true,
-		"options": ["High", "Above Normal", "Normal", "Below Normal", "Low", "Idle"]
+		"options": ["High", "Above Normal", "Normal", "Below Normal", "Idle"]
 	}
 }

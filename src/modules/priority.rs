@@ -5,7 +5,7 @@ pub fn set(level: impl AsRef<str>) -> anyhow::Result<()> {
         "High" => HIGH_PRIORITY_CLASS,
         "Above Normal" => ABOVE_NORMAL_PRIORITY_CLASS,
         "Below Normal" => BELOW_NORMAL_PRIORITY_CLASS,
-        "Idle" => IDLE_PRIORITY_CLASS,
+        "Low" | "Idle" => IDLE_PRIORITY_CLASS,
         _ => NORMAL_PRIORITY_CLASS,
     };
 

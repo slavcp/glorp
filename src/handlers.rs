@@ -64,10 +64,10 @@ pub fn set_web_resource_requested_handler(webview: &ICoreWebView2, env: &ICoreWe
     let swaps = if config("swapper", true) {
         modules::swapper::load(webview).unwrap_or_else(|e| {
             eprintln!("failed to load swapper: {e:#}");
-            std::collections::HashMap::new()
+            Arc::new(std::collections::HashMap::new())
         })
     } else {
-        std::collections::HashMap::new()
+        Arc::new(std::collections::HashMap::new())
     };
 
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |webview, args| {
@@ -308,12 +308,7 @@ pub fn send_info(webview: &ICoreWebView2) -> anyhow::Result<()> {
     }
     drop(launch_args);
 
-    let info_json = serde_json::to_string_pretty(&info_map)?;
-    let info_str = utils::create_utf_string(info_json);
-    unsafe {
-        webview.PostWebMessageAsJson(PCWSTR(info_str.as_ptr()))?;
-    }
-    Ok(())
+    post_json(webview, &info_map)
 }
 
 pub fn open_documents_subpath(target: &str) -> anyhow::Result<()> {

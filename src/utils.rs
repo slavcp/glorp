@@ -1,11 +1,10 @@
-#![allow(non_snake_case)]
 use crate::CONFIG;
 use anyhow::Context;
 pub use glorp_common::{find_child_window_by_class, wide_str as create_utf_string};
 use std::{
     collections::HashSet,
     convert, env, fs,
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -68,11 +67,11 @@ impl EnvironmentRef for UnsafeSend<ICoreWebView2Environment> {
     }
 }
 
-pub fn LOWORD(l: usize) -> usize {
+pub fn loword(l: usize) -> usize {
     l & 0xffff
 }
 
-pub fn HIWORD(l: usize) -> usize {
+pub fn hiword(l: usize) -> usize {
     (l >> 16) & 0xffff
 }
 
@@ -118,10 +117,14 @@ pub fn load_filtered_list(file_name: &str, defaults_json: &str, example_json: &s
         file.write_all(example_json.as_bytes())?;
     }
 
-    let content = fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?;
+    let mut content = String::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.read_to_string(&mut content).with_context(|| format!("can't read {}", path.display()))?;
+
     let list = match serde_json::from_str::<UserFilteredList>(&content) {
         Ok(list) => list,
         Err(e) => {
+            let _ = file.seek(SeekFrom::Start(0));
             let _ = file.set_len(0);
             let _ = file.write_all(example_json.as_bytes());
             return Err(e).with_context(|| format!("invalid {}, reset to example", path.display()));
