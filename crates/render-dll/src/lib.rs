@@ -133,7 +133,12 @@ unsafe fn install_hooks() -> anyhow::Result<()> {
             debug_print!("render: MapViewOfFile for frame timing returned null");
         }
 
-        capture::capture_init();
+        if let Some(capture_pid) = capture::capture_init()
+            && !ptr.Value.is_null()
+        {
+            let shared = &*(ptr.Value as *const SharedTimingState);
+            shared.capture_pid.store(capture_pid, Ordering::Release);
+        }
 
         // Hook CreateSwapChainForComposition via CreateDXGIFactory1 first (<1ms, no D3D11CreateDevice stall)
         // so the hook is active before Chromium creates the initial WebView2 composition swap chain.
@@ -555,6 +560,8 @@ extern "system" fn DllMain(_: HINSTANCE, call_reason: u32, lpv_reserved: *mut c_
         unsafe {
             let mem_ptr = SHARED_MEM_PTR.swap(0, Ordering::AcqRel);
             if mem_ptr != 0 {
+                let shared = &*(mem_ptr as *const SharedTimingState);
+                let _ = shared.capture_pid.compare_exchange(GetCurrentProcessId(), 0, Ordering::AcqRel, Ordering::Relaxed);
                 let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: mem_ptr as *mut c_void });
             }
             let mut guard = WAIT_HANDLE.write().unwrap();

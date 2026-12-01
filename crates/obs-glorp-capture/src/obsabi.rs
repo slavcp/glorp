@@ -77,6 +77,8 @@ pub struct obs_source_info {
 /// Runtime-resolved function pointers into `obs.dll`.
 pub struct ObsApi {
     pub register_source: unsafe extern "C" fn(info: *const obs_source_info, size: usize),
+    pub obs_enter_graphics: unsafe extern "C" fn(),
+    pub obs_leave_graphics: unsafe extern "C" fn(),
     pub gs_get_device_type: unsafe extern "C" fn() -> i32,
     pub gs_get_device_obj: unsafe extern "C" fn() -> *mut c_void,
     pub gs_texture_wrap_obj: unsafe extern "C" fn(obj: *mut c_void) -> *mut gs_texture_t,
@@ -100,6 +102,8 @@ fn resolve_obs_api() -> Option<ObsApi> {
         let module = GetModuleHandleW(w!("obs.dll")).ok()?;
         Some(ObsApi {
             register_source: resolve(module, b"obs_register_source_s\0")?,
+            obs_enter_graphics: resolve(module, b"obs_enter_graphics\0")?,
+            obs_leave_graphics: resolve(module, b"obs_leave_graphics\0")?,
             gs_get_device_type: resolve(module, b"gs_get_device_type\0")?,
             gs_get_device_obj: resolve(module, b"gs_get_device_obj\0")?,
             gs_texture_wrap_obj: resolve(module, b"gs_texture_wrap_obj\0")?,

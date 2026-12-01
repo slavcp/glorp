@@ -2,7 +2,7 @@
 //!
 //! Loaded by OBS into `obs64.exe`. In `obs_module_load` we register an input video source that:
 //!   1. discovers the producer (the WebView2 GPU process running `render.dll`)
-//!   2. opens the producer's named shared texture on OBS's own D3D11 device
+//!   2. opens the producer's versioned named shared texture on OBS's own D3D11 device
 //!      (`gs_get_device_obj` -> `ID3D11Device1::OpenSharedResourceByName` -> `gs_texture_wrap_obj`),
 //!   3. renders it each video frame with the stock draw effect (zero-copy, GPU-only).
 
@@ -11,6 +11,7 @@
 mod capture;
 mod obsabi;
 
+use glorp_common::GlorpCaptureInfo;
 pub use glorp_common::debug_print;
 use obsabi::{OBS, ObsApi, gs_effect_t, gs_texture_t, obs_data_t, obs_source_info, obs_source_t};
 use std::{
@@ -48,12 +49,32 @@ fn backend_supported(api: &ObsApi) -> bool {
     ok
 }
 
+fn read_published_target(info: &GlorpCaptureInfo) -> Option<(u64, u32, u32)> {
+    for _ in 0..3 {
+        let gen1 = info.tex_gen.load(Ordering::Acquire);
+        if gen1 == 0 {
+            return None;
+        }
+        let packed = info.dims.load(Ordering::Acquire);
+        let gen2 = info.tex_gen.load(Ordering::Acquire);
+        if gen1 == gen2 {
+            let (w, h) = glorp_common::unpack_dims(packed);
+            if w != 0 && h != 0 {
+                return Some((gen1, w, h));
+            }
+            return None;
+        }
+    }
+    None
+}
+
 struct GlorpSource {
     session: Option<capture::Session>,
     dxgi_tex: Option<ID3D11Texture2D>,
     gs_tex: *mut gs_texture_t,
     width: u32,
     height: u32,
+    tex_gen: u64,
     last_counter: u64,
     last_attempt: Instant,
 }
@@ -66,8 +87,9 @@ impl GlorpSource {
             gs_tex: std::ptr::null_mut(),
             width: 0,
             height: 0,
+            tex_gen: 0,
             last_counter: 0,
-            last_attempt: Instant::now(),
+            last_attempt: Instant::now().checked_sub(DISCOVER_RETRY).unwrap_or_else(Instant::now),
         }
     }
 
@@ -82,17 +104,12 @@ impl GlorpSource {
         self.dxgi_tex = None;
         self.width = 0;
         self.height = 0;
+        self.tex_gen = 0;
     }
 
-    /// Open the producer's named shared texture on OBS's device and wrap it into a `gs_texture_t`.
-    /// No-op if one already exists at the given size.
-    fn open_texture(&mut self, w: u32, h: u32) {
-        if !self.gs_tex.is_null() && self.width == w && self.height == h {
-            return;
-        }
-        self.teardown_texture();
-
-        let Some(api) = OBS.as_ref() else { return };
+    /// Open `GlorpCaptureTex_<pid>_<tex_gen>` on OBS's device and swap it in atomically.
+    /// Keeps the previous texture intact if opening fails so transient resize races never drop a frame.
+    fn open_texture_in_context(&mut self, api: &ObsApi, tex_gen: u64, w: u32, h: u32) {
         if !backend_supported(api) {
             return;
         }
@@ -110,7 +127,7 @@ impl GlorpSource {
             // OpenSharedResourceByName lives on ID3D11Device1 (runtime 11.1+, always available).
             let Ok(dev1) = dev.cast::<ID3D11Device1>() else { return };
 
-            let name = format!("GlorpCaptureTex_{}", sess.pid);
+            let name = format!("GlorpCaptureTex_{}_{tex_gen}", sess.pid);
             let name_w = glorp_common::wide_str(&name);
             let opened = dev1.OpenSharedResourceByName::<_, ID3D11Texture2D>(PCWSTR(name_w.as_ptr()), GENERIC_ALL.0);
             drop(dev1); // release our QI reference
@@ -121,13 +138,38 @@ impl GlorpSource {
             };
             let g = (api.gs_texture_wrap_obj)(Interface::as_raw(&tex));
             if g.is_null() {
-                return; // `tex` drops & releases; nothing leaked
+                return; // `tex` drops & releases; keep previous valid texture alive
+            }
+
+            if !self.gs_tex.is_null() {
+                (api.gs_texture_destroy)(self.gs_tex);
             }
             self.dxgi_tex = Some(tex); // keep object alive for the lifetime of `gs_tex`
             self.gs_tex = g;
             self.width = w;
             self.height = h;
+            self.tex_gen = tex_gen;
             debug_print!("capture: opened {name} {w}x{h}");
+        }
+    }
+
+    /// Ensure `self.gs_tex` matches the latest published generation, entering the OBS graphics
+    /// context only when called outside `video_render` and a reopen is actually needed.
+    fn sync_texture(&mut self, enter_graphics: bool) {
+        let Some(sess) = self.session.as_ref() else { return };
+        let Some((tex_gen, w, h)) = read_published_target(unsafe { &*sess.info }) else {
+            return;
+        };
+        if !self.gs_tex.is_null() && self.tex_gen == tex_gen {
+            return;
+        }
+        let Some(api) = OBS.as_ref() else { return };
+        if enter_graphics {
+            unsafe { (api.obs_enter_graphics)() };
+        }
+        self.open_texture_in_context(api, tex_gen, w, h);
+        if enter_graphics {
+            unsafe { (api.obs_leave_graphics)() };
         }
     }
 }
@@ -176,7 +218,10 @@ unsafe extern "C" fn video_tick(data: *mut c_void, _seconds: f32) {
             if let Some(sess) = capture::discover() {
                 capture::set_reader_active(&sess, true);
                 debug_print!("capture: reader on (pid {})", sess.pid);
+                s.last_counter = 0;
+                s.tex_gen = 0;
                 s.session = Some(sess);
+                s.sync_texture(true);
             }
         }
         return;
@@ -194,31 +239,25 @@ unsafe extern "C" fn video_tick(data: *mut c_void, _seconds: f32) {
             let mut old = s.session.take().unwrap();
             capture::set_reader_active(&old, false);
             old.close();
+            s.last_counter = 0;
             s.teardown_texture();
             s.last_attempt = Instant::now();
+            return;
         }
-        return;
+    } else {
+        s.last_counter = frame_counter;
+        s.last_attempt = Instant::now();
     }
 
-    s.last_counter = frame_counter;
-    s.last_attempt = Instant::now();
-    // Texture (re)open happens in video_render, which has an active gs context — necessary for
-    // gs_get_device_obj()/OpenSharedResourceByName/gs_texture_wrap_obj.
+    // Reopen before obs_view_render queries get_width()/get_height(), eliminating the 1-frame layout lag on resize.
+    s.sync_texture(true);
 }
 
 unsafe extern "C" fn video_render(data: *mut c_void, effect: *mut gs_effect_t) {
     let s = &mut *(data as *mut GlorpSource);
 
-    // Open (or resize/reopen) the shared texture here, on the render thread, where a gs context
-    // is guaranteed active.
-    if let Some(sess) = s.session.as_ref() {
-        let info = unsafe { &*sess.info };
-        let w = info.width.load(Ordering::Acquire);
-        let h = info.height.load(Ordering::Acquire);
-        if w != 0 && h != 0 && (s.gs_tex.is_null() || s.width != w || s.height != h) {
-            s.open_texture(w, h);
-        }
-    }
+    // Also catch any resize published between video_tick and video_render (gs context already active).
+    s.sync_texture(false);
 
     if s.gs_tex.is_null() {
         return;
@@ -242,7 +281,7 @@ pub extern "C" fn obs_module_load() -> bool {
     };
     // NOTE: no gs backend check here — the main thread has no gs context while loading modules,
     // so gs_get_device_type() is unreliable here. backend_supported() is validated lazily on the
-    // render thread (in open_texture) before the first device/texture work.
+    // render thread (in open_texture_in_context) before the first device/texture work.
 
     let info = obs_source_info {
         id: c"glorp_capture".as_ptr(),

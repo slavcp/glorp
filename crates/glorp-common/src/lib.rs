@@ -13,7 +13,7 @@ use windows::{
 
 pub const FRAME_TIMING_NAME: PCWSTR = w!("GlorpFrameTiming");
 pub const CAPTURE_MAGIC: u32 = 0x5052_4347; // "GCRP"
-pub const CAPTURE_VERSION: u32 = 1;
+pub const CAPTURE_VERSION: u32 = 2;
 pub const READER_ACTIVE: u32 = 0x1;
 pub const CAPTURE_INFO_SIZE: usize = 64;
 
@@ -22,18 +22,29 @@ pub struct SharedTimingState {
     pub frame_ns: AtomicU64,
     pub fps: AtomicU64,
     pub target_fps: AtomicU64,
+    pub capture_pid: AtomicU32,
 }
 
 #[repr(C)]
 pub struct GlorpCaptureInfo {
     pub magic: AtomicU32,
     pub version: AtomicU32,
-    pub width: AtomicU32,
-    pub height: AtomicU32,
+    pub dims: AtomicU64,
     pub format: AtomicU32,
     pub flags: AtomicU32,
     pub frame_counter: AtomicU64,
-    pub reserved: [AtomicU64; 2],
+    pub tex_gen: AtomicU64,
+    pub reserved: AtomicU64,
+}
+
+#[inline]
+pub fn pack_dims(w: u32, h: u32) -> u64 {
+    (w as u64) | ((h as u64) << 32)
+}
+
+#[inline]
+pub fn unpack_dims(packed: u64) -> (u32, u32) {
+    (packed as u32, (packed >> 32) as u32)
 }
 
 #[macro_export]

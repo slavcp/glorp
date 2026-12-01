@@ -1,12 +1,12 @@
 use anyhow::Context;
-use glorp_common::{CAPTURE_INFO_SIZE, CAPTURE_MAGIC, CAPTURE_VERSION, GlorpCaptureInfo, READER_ACTIVE, wide_str};
+use glorp_common::{CAPTURE_INFO_SIZE, CAPTURE_MAGIC, CAPTURE_VERSION, GlorpCaptureInfo, READER_ACTIVE, pack_dims, wide_str};
 use std::{
     ffi::c_void,
     sync::{
         LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
@@ -24,6 +24,26 @@ use windows::{
 /// `READER_ACTIVE` without taking the (uncontended) state mutex. 0 = capture not initialized.
 static INFO_PTR: AtomicU64 = AtomicU64::new(0);
 
+const SWAPCHAIN_SWITCH_MAIN_TIMEOUT: Duration = Duration::from_millis(200);
+const SWAPCHAIN_SWITCH_POPUP_TIMEOUT: Duration = Duration::from_millis(1500);
+const PREVIOUS_TEX_GRACE: Duration = Duration::from_millis(250);
+
+struct SharedTexSlot {
+    tex: ID3D11Texture2D,
+    /// Open NT handle (as `usize`) that keeps `GlorpCaptureTex_<pid>_<gen>` resolvable.
+    handle: usize,
+}
+
+impl Drop for SharedTexSlot {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.handle as *mut _));
+            }
+        }
+    }
+}
+
 struct Capture {
     pid: u32,
     main_swapchain: Option<usize>,
@@ -31,13 +51,12 @@ struct Capture {
     view: usize,
     mapping: usize,
     frame_event: usize,
-    /// Open NT handle (as `usize`) that keeps the `GlorpCaptureTex_<pid>` name resolvable. Must
-    /// stay open for as long as the texture is published (a name only resolves while alive).
-    shared_handle: Option<usize>,
+    current: Option<SharedTexSlot>,
+    previous: Option<(SharedTexSlot, Instant)>,
+    next_tex_gen: u64,
     /// The real D3D11 device/context from the WebView2 composition swap chain.
     device: Option<ID3D11Device>,
     context: Option<ID3D11DeviceContext>,
-    shared_tex: Option<ID3D11Texture2D>,
     cached_w: u32,
     cached_h: u32,
     cached_format: u32,
@@ -46,6 +65,8 @@ struct Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         crate::debug_print!("capture: dropping state for pid {}", self.pid);
+        self.current = None;
+        self.previous = None;
         unsafe {
             if self.view != 0 {
                 let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
@@ -60,27 +81,7 @@ impl Drop for Capture {
             if !frame_event.0.is_null() {
                 let _ = CloseHandle(frame_event);
             }
-            if let Some(h) = self.shared_handle {
-                let _ = CloseHandle(HANDLE(h as *mut _));
-            }
         }
-        // COM fields (device/context/shared_tex) are dropped here, releasing their references.
-    }
-}
-
-impl Capture {
-    /// Close the published name-handle and release the shared texture so it is re-created lazily
-    /// (first use, or on the current swap chain / dims).
-    fn release_shared(&mut self) {
-        if self.shared_handle.is_some() || self.shared_tex.is_some() {
-            crate::debug_print!("capture: releasing published shared texture");
-        }
-        if let Some(h) = self.shared_handle.take() {
-            unsafe {
-                let _ = CloseHandle(HANDLE(h as *mut _));
-            }
-        }
-        self.shared_tex = None;
     }
 }
 
@@ -129,10 +130,11 @@ unsafe fn capture_init_inner(pid: u32) -> anyhow::Result<()> {
             view: view.Value as usize,
             mapping: mapping.0 as usize,
             frame_event: frame_event.0 as usize,
-            shared_handle: None,
+            current: None,
+            previous: None,
+            next_tex_gen: 1,
             device: None,
             context: None,
-            shared_tex: None,
             cached_w: 0,
             cached_h: 0,
             cached_format: 0,
@@ -143,19 +145,24 @@ unsafe fn capture_init_inner(pid: u32) -> anyhow::Result<()> {
 
 /// Create the PID-scoped named control block + frame event and map the control block.
 /// Best-effort & non-fatal: if anything fails, capture simply stays off and the existing
-/// frame-timing feature keeps working. Called from `attach()`.
-pub fn capture_init() {
+/// frame-timing feature keeps working. Called from `install_hooks()`.
+pub fn capture_init() -> Option<u32> {
     let pid = unsafe { GetCurrentProcessId() };
     crate::debug_print!("capture: initialization started for pid {pid}");
     match unsafe { capture_init_inner(pid) } {
-        Ok(()) => crate::debug_print!("capture: initialized, pid {pid}"),
-        Err(_e) => crate::debug_print!("capture: {_e:#}"),
+        Ok(()) => {
+            crate::debug_print!("capture: initialized, pid {pid}");
+            Some(pid)
+        }
+        Err(_e) => {
+            crate::debug_print!("capture: {_e:#}");
+            None
+        }
     }
 }
 
 /// Called from the `CreateSwapChainForComposition` hook each time a (new) swap chain appears, so
-/// we learn the real D3D11 device and invalidate the shared texture for lazy re-creation against
-/// the current swap chain. `device` is `None` if the device could not be obtained here; the
+/// we learn the real D3D11 device. `device` is `None` if the device could not be obtained here; the
 /// present path will lazily re-fetch it from the swap chain.
 pub fn capture_on_swapchain(_swapchain: *mut c_void, device: Option<ID3D11Device>) {
     if INFO_PTR.load(Ordering::Acquire) == 0 {
@@ -167,25 +174,12 @@ pub fn capture_on_swapchain(_swapchain: *mut c_void, device: Option<ID3D11Device
         crate::debug_print!("capture: swap chain changed, device available: {}", device.is_some());
         if device.is_some() {
             c.device = device;
+            c.context = None;
         }
     }
 }
 
-/// Ensure a shared texture matching (`w`, `h`, `format`) exists on the real device, then publish
-/// dims/format in the control block. Currently holding the state lock.
-fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) -> anyhow::Result<()> {
-    if let Some(_tex) = c.shared_tex.as_ref()
-        && c.cached_w == w
-        && c.cached_h == h
-        && c.cached_format == format
-    {
-        return Ok(());
-    }
-
-    c.release_shared();
-
-    let device = c.device.as_ref().context("no D3D11 device available")?;
-
+fn create_shared_slot(device: &ID3D11Device, pid: u32, tex_gen: u64, w: u32, h: u32, format: u32) -> anyhow::Result<SharedTexSlot> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
@@ -202,28 +196,16 @@ fn ensure_shared_tex(c: &mut Capture, w: u32, h: u32, format: u32) -> anyhow::Re
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.context("CreateTexture2D failed")?;
     let tex = tex.context("CreateTexture2D returned null texture")?;
 
-    // Publish a name so the OBS process can open it by name (raw handles never cross processes).
-    let tex_name = wide_str(format!("GlorpCaptureTex_{}", c.pid));
+    // Versioned name prevents name collisions and missing-name races while OBS finishes opening the previous generation.
+    let tex_name = wide_str(format!("GlorpCaptureTex_{pid}_{tex_gen}"));
     let res: IDXGIResource1 = tex.cast().context("texture cast to IDXGIResource1 failed")?;
     let shared_handle = unsafe { res.CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR(tex_name.as_ptr())) }.context("CreateSharedHandle failed")?;
-    c.shared_handle = Some(shared_handle.0 as usize);
 
-    c.shared_tex = Some(tex);
-    c.cached_w = w;
-    c.cached_h = h;
-    c.cached_format = format;
-
-    crate::debug_print!("capture: shared texture ready {w}x{h}, format {format}");
-
-    // Publish dims/format so the reader knows what to open.
-    let info_ptr = INFO_PTR.load(Ordering::Acquire) as *const GlorpCaptureInfo;
-    if !info_ptr.is_null() {
-        let info = unsafe { &*info_ptr };
-        info.width.store(w, Ordering::Release);
-        info.height.store(h, Ordering::Release);
-        info.format.store(format, Ordering::Release);
-    }
-    Ok(())
+    crate::debug_print!("capture: shared texture ready gen={tex_gen} {w}x{h} format={format}");
+    Ok(SharedTexSlot {
+        tex,
+        handle: shared_handle.0 as usize,
+    })
 }
 
 /// Called from `present_hk` (after the original present, so the buffer is stable). Gated on
@@ -242,6 +224,12 @@ pub fn capture_on_present(swapchain: *mut c_void) {
     if let Ok(mut guard) = CAPTURE.lock() {
         let Some(c) = guard.as_mut() else { return };
 
+        if let Some((_, expires)) = c.previous.as_ref()
+            && Instant::now() >= *expires
+        {
+            c.previous = None;
+        }
+
         // Learn active dims/format from the live back buffer. We borrow (not own) the WebView2
         // swap-chain pointer so we never release a reference that isn't ours.
         let Some(sc) = (unsafe { IDXGISwapChain1::from_raw_borrowed(&swapchain) }) else {
@@ -253,28 +241,35 @@ pub fn capture_on_present(swapchain: *mut c_void) {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { back.GetDesc(&mut desc) };
 
+        let w = desc.Width;
+        let h = desc.Height;
+        let fmt = desc.Format.0 as u32;
+        if w == 0 || h == 0 {
+            return;
+        }
+
         let sc_ptr = swapchain as usize;
+        let mut switched_swapchain = false;
 
         if let Some(main_sc) = c.main_swapchain {
             if sc_ptr != main_sc {
-                // If main swapchain is actively presenting ignore new swapchains
-                if c.last_main_present.elapsed() < std::time::Duration::from_millis(1500) {
+                let timeout = if w >= 600 && h >= 600 {
+                    SWAPCHAIN_SWITCH_MAIN_TIMEOUT
+                } else {
+                    SWAPCHAIN_SWITCH_POPUP_TIMEOUT
+                };
+                if c.last_main_present.elapsed() < timeout {
                     return;
                 }
-                // Main swapchain went silent
-                crate::debug_print!("capture: main swapchain silent, updating to {sc_ptr:#x}");
+                crate::debug_print!("capture: main swapchain silent, updating to {sc_ptr:#x} ({w}x{h})");
                 c.main_swapchain = Some(sc_ptr);
-                c.release_shared();
+                switched_swapchain = true;
             }
         } else {
             c.main_swapchain = Some(sc_ptr);
         }
 
         c.last_main_present = Instant::now();
-
-        let w = desc.Width;
-        let h = desc.Height;
-        let fmt = desc.Format.0 as u32;
 
         // Device must be the real one; lazily fetch from the swap chain if not yet known.
         if c.device.is_none()
@@ -284,26 +279,51 @@ pub fn capture_on_present(swapchain: *mut c_void) {
             c.context = None;
         }
 
-        // Ensure the dedicated shared texture exists / matches current dims & format. Called
-        // before taking any field borrow so it may take the whole `&mut Capture`.
-        if (c.shared_tex.is_none() || c.cached_w != w || c.cached_h != h || c.cached_format != fmt)
-            && let Err(_e) = ensure_shared_tex(c, w, h, fmt)
-        {
-            crate::debug_print!("capture: shared texture setup skipped: {_e:#}");
-            return;
-        }
-
-        let Some(device) = c.device.as_ref() else { return };
-        let Some(shared) = c.shared_tex.as_ref() else { return };
+        let Some(device) = c.device.clone() else { return };
         if c.context.is_none()
             && let Ok(ctx) = unsafe { device.GetImmediateContext() }
         {
             c.context = Some(ctx);
         }
-        let Some(context) = c.context.as_ref() else { return };
+        let Some(context) = c.context.clone() else { return };
 
-        // Copy the back buffer into the dedicated shared texture (synchronous on this device).
-        unsafe { context.CopyResource(shared, &back) };
+        let need_new_tex = switched_swapchain || c.current.is_none() || c.cached_w != w || c.cached_h != h || c.cached_format != fmt;
+        let mut publish_gen = None;
+
+        if need_new_tex {
+            let tex_gen = c.next_tex_gen;
+            match create_shared_slot(&device, c.pid, tex_gen, w, h, fmt) {
+                Ok(slot) => {
+                    // Keep the outgoing generation alive briefly so an in-flight OBS open does not drop a frame.
+                    if let Some(old) = c.current.replace(slot) {
+                        c.previous = Some((old, Instant::now() + PREVIOUS_TEX_GRACE));
+                    }
+                    c.next_tex_gen = tex_gen + 1;
+                    c.cached_w = w;
+                    c.cached_h = h;
+                    c.cached_format = fmt;
+                    publish_gen = Some(tex_gen);
+                }
+                Err(_e) => {
+                    crate::debug_print!("capture: shared texture setup skipped: {_e:#}");
+                    return;
+                }
+            }
+        }
+
+        let Some(slot) = c.current.as_ref() else { return };
+
+        // Copy and submit immediately on this device before publishing a new generation or frame.
+        unsafe {
+            context.CopyResource(&slot.tex, &back);
+            context.Flush();
+        }
+
+        if let Some(tex_gen) = publish_gen {
+            info.dims.store(pack_dims(w, h), Ordering::Release);
+            info.format.store(fmt, Ordering::Release);
+            info.tex_gen.store(tex_gen, Ordering::Release);
+        }
 
         // Signal a fresh, safe-to-copy frame and advance the counter.
         info.frame_counter.fetch_add(1, Ordering::Release);

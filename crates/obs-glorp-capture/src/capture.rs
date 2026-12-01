@@ -1,7 +1,7 @@
 #![allow(non_camel_case_types, dead_code)]
 
-use glorp_common::{CAPTURE_INFO_SIZE, CAPTURE_MAGIC, CAPTURE_VERSION, GlorpCaptureInfo, READER_ACTIVE, wide_str};
-use std::sync::atomic::Ordering;
+use glorp_common::{CAPTURE_INFO_SIZE, CAPTURE_MAGIC, CAPTURE_VERSION, FRAME_TIMING_NAME, GlorpCaptureInfo, READER_ACTIVE, SharedTimingState, wide_str};
+use std::{mem, sync::atomic::Ordering};
 use windows::{
     Win32::{
         Foundation::*,
@@ -98,9 +98,28 @@ pub fn process_exists(pid: u32) -> bool {
     }
 }
 
-/// Enumerate every `msedgewebview2.exe` and (re)attach to the one that publishes a valid capture
-/// control block.
+/// Attach to an active `msedgewebview2.exe` GPU producer without scanning every OS process when
+/// glorp isn't even running (O(1) `GlorpFrameTiming` lookup + direct `capture_pid`).
 pub fn discover() -> Option<Session> {
+    let timing_mapping = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, FRAME_TIMING_NAME).ok()? };
+    let view = unsafe { MapViewOfFile(timing_mapping, FILE_MAP_READ, 0, 0, mem::size_of::<SharedTimingState>()) };
+    unsafe {
+        let _ = CloseHandle(timing_mapping);
+    }
+    if !view.Value.is_null() {
+        let pid = unsafe { (*(view.Value as *const SharedTimingState)).capture_pid.load(Ordering::Acquire) };
+        unsafe {
+            let _ = UnmapViewOfFile(view);
+        }
+        if pid != 0
+            && let Some(sess) = try_attach(pid)
+        {
+            return Some(sess);
+        }
+    }
+
+    // Fallback: glorp is running (mapping exists), so enumerate WebView2 processes in case the GPU
+    // process restarted or capture_pid hasn't been stamped yet.
     let mut found = None;
     glorp_common::for_each_process(|pid, exe_slice| {
         if glorp_common::utf16_eq(exe_slice, "msedgewebview2.exe")
