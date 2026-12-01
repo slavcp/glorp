@@ -87,6 +87,7 @@ class RankProgress {
 			},
 		];
 
+		this.closeCheckInterval = null;
 		this.observer = new MutationObserver(() => this.checkForMenu());
 		hook(window, "openRankedMenu", (args, original) => {
 			const result = original.apply(window, args);
@@ -94,24 +95,24 @@ class RankProgress {
 			if (modal) {
 				this.observer.observe(modal, { childList: true, subtree: true });
 
-				// intervals must only clear their OWN id
-				const intervalId = setInterval(() => {
+				if (this.closeCheckInterval) clearInterval(this.closeCheckInterval);
+				this.closeCheckInterval = setInterval(() => {
 					if (!document.querySelector(".rankedMenuModal")) {
-						clearInterval(intervalId);
+						clearInterval(this.closeCheckInterval);
+						this.closeCheckInterval = null;
 						this.observer.disconnect();
 					}
 				}, 5000);
 			}
 			return result;
 		});
-		import("../components/rankProgress.css").then((css) => {
-			const rankProgressCSS = document.createElement("style");
-			rankProgressCSS.textContent = css.default;
-			document.head.append(rankProgressCSS);
-		});
+		setStyle("glorp_rankProgressCSS", () => import("../components/rankProgress.css"), true);
 	}
 
 	checkForMenu() {
+		if (document.getElementById("glorp-elo-tracker") && document.getElementById("glorp-rank-list-btn")) {
+			return;
+		}
 		const card = document.querySelector(".rank-card");
 		const container = document.querySelector(".rank-and-stats");
 

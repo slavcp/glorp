@@ -20,10 +20,6 @@ class BetterChat {
 			"Squad Deathmatch",
 			"Team Defender",
 		]);
-		this.styles = document.createElement("style");
-		import("../components/betterChat.css").then((css) => {
-			this.styles.innerHTML = css.default;
-		});
 
 		window.glorp.settings.toggleBetterChat = (enabled) => this.toggle(enabled);
 		this.initDom();
@@ -56,6 +52,9 @@ class BetterChat {
 	};
 
 	parseMessages(mutations) {
+		let isTeamMode;
+		let shouldScroll = false;
+
 		for (const mutation of mutations) {
 			for (const node of mutation.addedNodes) {
 				// text nodes have no querySelector, and a throw here aborts the whole mutation batch
@@ -68,33 +67,33 @@ class BetterChat {
 					node.remove();
 					continue;
 				}
-				if (
-					!chatItem.textContent.includes("\u200E:") ||
-					!this.teamModes.has(window.getGameActivity().mode) ||
-					!node.dataset.tab
-				)
-					continue;
+				if (!chatItem.textContent.includes("\u200E:") || !node.dataset.tab) continue;
+				if (isTeamMode === undefined) isTeamMode = this.teamModes.has(window.getGameActivity().mode);
+				if (!isTeamMode) continue;
+
 				if (node.dataset.tab === "0") {
 					const clone = this.channelA.cloneNode(true);
 					chatMsg.insertBefore(clone, chatMsg.firstChild);
-				}
-				if (node.dataset.tab === "1") {
+				} else if (node.dataset.tab === "1") {
 					const clone = this.channelT.cloneNode(true);
 					chatMsg.insertBefore(clone, chatMsg.firstChild);
 				}
-				this.chatList.scrollTop = this.chatList.scrollHeight;
+				shouldScroll = true;
 			}
+		}
+
+		if (shouldScroll) {
+			this.chatList.scrollTop = this.chatList.scrollHeight;
 		}
 	}
 
 	toggle(enabled) {
+		setStyle("glorp_betterChatCSS", () => import("../components/betterChat.css"), enabled);
 		if (enabled) {
-			document.head.append(this.styles);
 			this.chatInput.addEventListener("keydown", this.switchChat, { capture: true });
 			this.chatInput.addEventListener("blur", this.clearChat);
 			this.observer.observe(this.chatList, { childList: true });
 		} else {
-			this.styles.remove();
 			this.chatInput.removeEventListener("keydown", this.switchChat, { capture: true });
 			this.chatInput.removeEventListener("blur", this.clearChat);
 			this.observer.disconnect();

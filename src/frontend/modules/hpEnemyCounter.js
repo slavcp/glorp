@@ -14,6 +14,7 @@ class HpEnemyCounter {
 		this.enemyTimeout = null;
 		this.observer = null;
 		this.pointCounter = null;
+		this.teamScores = null;
 		this.cancelCompListener = null;
 		window.glorp.settings.toggleHpEnemyCounter = (enabled) => this.toggle(enabled);
 		this.toggle(true);
@@ -26,12 +27,13 @@ class HpEnemyCounter {
 			this.cancelCompListener = onCompGameReady(() => this.setupDisplay());
 		} else {
 			this.observer?.disconnect();
+			this.teamScores = null;
 			this.numberDisplay.remove();
 		}
 	}
 
 	processTeamScores = () => {
-		for (const team of document.querySelectorAll("#tScoreC1, #tScoreC2")) {
+		for (const team of (this.teamScores ?? document).querySelectorAll("#tScoreC1, #tScoreC2")) {
 			if (team && !team.className.includes("you")) {
 				const scoreText = team.nextElementSibling?.textContent;
 				const currentEnemyOBJ = Number.parseInt(scoreText, 10);
@@ -57,6 +59,7 @@ class HpEnemyCounter {
 		// re-enabling must not stack a second observer
 		this.observer?.disconnect();
 		const teamScores = document.querySelector("#teamScores");
+		this.teamScores = teamScores;
 		if (!teamScores) return;
 		this.observer = new MutationObserver(this.processTeamScores);
 		this.observer.observe(teamScores, {
