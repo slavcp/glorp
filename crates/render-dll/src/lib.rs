@@ -239,7 +239,7 @@ unsafe extern "system" fn create_swapchain_hk(
         let _ = ensure_present_hook(swap_chain);
 
         // Learn the real D3D11 device from this swap chain and hand it to the capture module
-        // (it invalidates any shared texture so it is re-created against this swap chain).
+        // (it invalidates any shared texture if the D3D11 device changed).
         let device = match swap_chain.GetDevice::<ID3D11Device>() {
             Ok(device) => {
                 debug_print!("render: acquired D3D11 device from swap chain");
@@ -282,30 +282,39 @@ unsafe extern "system" {
 
 unsafe fn lookup_wait_handle(p_this: *mut c_void) -> Option<SendHandle> {
     thread_local! {
-        static CACHED_WAIT_HANDLES: std::cell::RefCell<HashMap<usize, SendHandle>> = std::cell::RefCell::new(HashMap::new());
-        static CACHED_WAIT_GENERATION: cell::Cell<u64> = const { cell::Cell::new(0) };
+        // Fast path for the common case (0 or 1 active main swapchain): avoids hashing and RefCell borrows per frame.
+        static CACHED_GENERATION: cell::Cell<u64> = const { cell::Cell::new(u64::MAX) };
+        static CACHED_SINGLE: cell::Cell<Option<(usize, SendHandle)>> = const { cell::Cell::new(None) };
+        static CACHED_IS_EXACT: cell::Cell<bool> = const { cell::Cell::new(false) };
     }
 
+    let sc = p_this as usize;
     let generation = WAIT_HANDLE_GENERATION.load(Ordering::Acquire);
-    CACHED_WAIT_HANDLES.with(|cache| {
-        let mut map = cache.borrow_mut();
-        if CACHED_WAIT_GENERATION.get() != generation {
-            map.clear();
-            CACHED_WAIT_GENERATION.set(generation);
+    if CACHED_GENERATION.get() == generation {
+        if let Some((cached_sc, handle)) = CACHED_SINGLE.get()
+            && cached_sc == sc
+        {
+            return Some(handle);
         }
-        if let Some(&h) = map.get(&(p_this as usize)) {
-            Some(h)
-        } else {
-            let h = WAIT_HANDLE.read().unwrap().get(&(p_this as usize)).copied();
-            if let Some(h) = h {
-                map.insert(p_this as usize, h);
-            }
-            h
+        if CACHED_IS_EXACT.get() {
+            return None;
         }
-    })
+    }
+
+    let map = WAIT_HANDLE.read().unwrap();
+    let found = map.get(&sc).copied();
+    if map.len() <= 1 {
+        CACHED_SINGLE.set(map.iter().next().map(|(&k, &v)| (k, v)));
+        CACHED_IS_EXACT.set(true);
+    } else {
+        CACHED_SINGLE.set(found.map(|h| (sc, h)));
+        CACHED_IS_EXACT.set(false);
+    }
+    CACHED_GENERATION.set(generation);
+    found
 }
 
-unsafe fn record_present_timing(p_this: *mut c_void, shared: &SharedTimingState) {
+unsafe fn record_present_timing(shared: &SharedTimingState) {
     thread_local! {
         static LAST_PRESENT: cell::Cell<Option<Instant>> = const { cell::Cell::new(None) };
         static FRAME_NS_EMA: cell::Cell<u64> = const { cell::Cell::new(0) };
@@ -343,16 +352,14 @@ unsafe fn record_present_timing(p_this: *mut c_void, shared: &SharedTimingState)
             let ema_ns = FRAME_NS_EMA.get();
             let ema_fps = 1_000_000_000u64.checked_div(ema_ns).unwrap_or(0);
             let target_fps = shared.target_fps.load(Ordering::Relaxed);
-            let has_wait_handle = WAIT_HANDLE.read().unwrap().contains_key(&(p_this as usize));
             debug_print!(
-                "render: 10s stats thread_id={} presents={} ema_fps={} ema_ms={:.3} max_frame_ms={:.3} target_fps={} wait_handle={}",
+                "render: 10s stats thread_id={} presents={} ema_fps={} ema_ms={:.3} max_frame_ms={:.3} target_fps={} wait_handle=true",
                 unsafe { GetCurrentThreadId() },
                 DIAGNOSTIC_PRESENTS.get(),
                 ema_fps,
                 ema_ns as f64 / 1_000_000.0,
                 DIAGNOSTIC_MAX_FRAME_NS.get() as f64 / 1_000_000.0,
-                target_fps,
-                has_wait_handle
+                target_fps
             );
             DIAGNOSTIC_START.set(Some(now));
             DIAGNOSTIC_PRESENTS.set(0);
@@ -530,7 +537,7 @@ unsafe extern "system" fn present_hk(
 
         // track main swapchain only so the EMA and Present FPS aren't polluted
         if handle_opt.is_some() {
-            record_present_timing(p_this, shared);
+            record_present_timing(shared);
         }
 
         let wait_started = cfg!(feature = "verbose-logs").then(Instant::now);

@@ -1,5 +1,3 @@
-#![allow(non_camel_case_types, dead_code)]
-
 use glorp_common::{CAPTURE_INFO_SIZE, CAPTURE_MAGIC, CAPTURE_VERSION, FRAME_TIMING_NAME, GlorpCaptureInfo, READER_ACTIVE, SharedTimingState, wide_str};
 use std::{mem, sync::atomic::Ordering};
 use windows::{
@@ -10,13 +8,10 @@ use windows::{
     core::*,
 };
 
-const SYNCHRONIZE: u32 = 0x0010_0000;
-
 /// An open handle to one producer's capture state.
 pub struct Session {
     pub pid: u32,
     pub mapping: HANDLE,
-    pub frame_event: HANDLE,
     pub view: MEMORY_MAPPED_VIEW_ADDRESS,
     pub info: *mut GlorpCaptureInfo,
 }
@@ -30,9 +25,6 @@ impl Session {
             }
             if !self.mapping.0.is_null() {
                 let _ = CloseHandle(self.mapping);
-            }
-            if !self.frame_event.0.is_null() {
-                let _ = CloseHandle(self.frame_event);
             }
         }
     }
@@ -71,18 +63,7 @@ fn try_attach(pid: u32) -> Option<Session> {
 
         crate::debug_print!("capture: producer discovered (pid {pid})");
 
-        // Frame event is optional for correctness (we poll frame_counter), so a failure here is
-        // non-fatal — pass a null/invalid handle.
-        let event_name = wide_str(format!("GlorpCaptureFrame_{pid}"));
-        let frame_event = OpenEventW(SYNCHRONIZATION_ACCESS_RIGHTS(SYNCHRONIZE), false, PCWSTR(event_name.as_ptr())).unwrap_or_default();
-
-        Some(Session {
-            pid,
-            mapping,
-            frame_event,
-            view,
-            info,
-        })
+        Some(Session { pid, mapping, view, info })
     }
 }
 

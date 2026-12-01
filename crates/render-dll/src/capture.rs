@@ -15,7 +15,7 @@ use windows::{
             Direct3D11::*,
             Dxgi::{Common::*, *},
         },
-        System::{Memory::*, Threading::*},
+        System::{Memory::*, Threading::GetCurrentProcessId},
     },
     core::*,
 };
@@ -50,7 +50,6 @@ struct Capture {
     last_main_present: Instant,
     view: usize,
     mapping: usize,
-    frame_event: usize,
     current: Option<SharedTexSlot>,
     previous: Option<(SharedTexSlot, Instant)>,
     next_tex_gen: u64,
@@ -77,10 +76,6 @@ impl Drop for Capture {
             if !mapping.0.is_null() {
                 let _ = CloseHandle(mapping);
             }
-            let frame_event = HANDLE(self.frame_event as *mut _);
-            if !frame_event.0.is_null() {
-                let _ = CloseHandle(frame_event);
-            }
         }
     }
 }
@@ -90,7 +85,6 @@ static CAPTURE: LazyLock<Mutex<Option<Capture>>> = LazyLock::new(|| Mutex::new(N
 unsafe fn capture_init_inner(pid: u32) -> anyhow::Result<()> {
     unsafe {
         let info_name = wide_str(format!("GlorpCaptureInfo_{pid}"));
-        let event_name = wide_str(format!("GlorpCaptureFrame_{pid}"));
 
         let mapping = CreateFileMappingW(
             INVALID_HANDLE_VALUE,
@@ -114,13 +108,6 @@ unsafe fn capture_init_inner(pid: u32) -> anyhow::Result<()> {
         info.magic.store(CAPTURE_MAGIC, Ordering::Release);
         info.version.store(CAPTURE_VERSION, Ordering::Release);
 
-        let frame_event = CreateEventW(None, false, false, PCWSTR(event_name.as_ptr()))
-            .context("CreateEventW failed")
-            .inspect_err(|_| {
-                let _ = UnmapViewOfFile(view);
-                let _ = CloseHandle(mapping);
-            })?;
-
         INFO_PTR.store(view.Value as u64, Ordering::Release);
 
         *CAPTURE.lock().unwrap() = Some(Capture {
@@ -129,7 +116,6 @@ unsafe fn capture_init_inner(pid: u32) -> anyhow::Result<()> {
             last_main_present: Instant::now(),
             view: view.Value as usize,
             mapping: mapping.0 as usize,
-            frame_event: frame_event.0 as usize,
             current: None,
             previous: None,
             next_tex_gen: 1,
@@ -143,7 +129,7 @@ unsafe fn capture_init_inner(pid: u32) -> anyhow::Result<()> {
     }
 }
 
-/// Create the PID-scoped named control block + frame event and map the control block.
+/// Create the PID-scoped named control block and map it.
 /// Best-effort & non-fatal: if anything fails, capture simply stays off and the existing
 /// frame-timing feature keeps working. Called from `install_hooks()`.
 pub fn capture_init() -> Option<u32> {
@@ -172,9 +158,14 @@ pub fn capture_on_swapchain(_swapchain: *mut c_void, device: Option<ID3D11Device
         && let Some(c) = guard.as_mut()
     {
         crate::debug_print!("capture: swap chain changed, device available: {}", device.is_some());
-        if device.is_some() {
-            c.device = device;
+        if let Some(dev) = device {
+            let device_changed = c.device.as_ref().is_some_and(|prev| prev.as_raw() != dev.as_raw());
+            c.device = Some(dev);
             c.context = None;
+            if device_changed {
+                c.current = None;
+                c.previous = None;
+            }
         }
     }
 }
@@ -332,11 +323,8 @@ pub fn capture_on_present(swapchain: *mut c_void) {
             info.tex_gen.store(tex_gen, Ordering::Release);
         }
 
-        // Signal a fresh, safe-to-copy frame and advance the counter.
+        // Advance the frame counter so OBS sees a fresh, flushed frame.
         info.frame_counter.fetch_add(1, Ordering::Release);
-        unsafe {
-            let _ = SetEvent(HANDLE(c.frame_event as *mut _));
-        }
     }
 }
 
