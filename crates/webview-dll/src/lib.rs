@@ -280,7 +280,7 @@ fn attach(module: HMODULE) {
             THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
             debug_print!("webview: WinEvent message thread started id={}", GetCurrentThreadId());
             let mut msg = MSG::default();
-            // check whenever a window is created if it has the attribute Chrome.WindowTranslucent (the one that warns about pointer lock) and if it does, close it
+            // check whenever a window is created if it is a click-through Chrome.WindowTranslucent overlay (the pointer-lock warning bubble) and close it without closing interactive popups like <select> dropdowns
             let hook = SetWinEventHook(
                 EVENT_OBJECT_CREATE,
                 EVENT_OBJECT_CREATE,
@@ -414,11 +414,14 @@ unsafe extern "system" fn wnd_proc_widget(window: HWND, message: u32, wparam: WP
     }
 }
 
-unsafe extern "system" fn window_event_proc(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, _id_object: i32, _id_child: i32, _thread: u32, _time: u32) {
+unsafe extern "system" fn window_event_proc(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
     unsafe {
-        let prop = GetPropW(hwnd, w!("Chrome.WindowTranslucent"));
-        if !prop.is_invalid() {
-            debug_print!("webview: closing translucent Chrome window={hwnd:?}");
+        if id_object != OBJID_WINDOW.0 || id_child != 0 {
+            return;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TRANSPARENT.0) != 0 && !GetPropW(hwnd, w!("Chrome.WindowTranslucent")).is_invalid() {
+            debug_print!("webview: closing translucent Chrome overlay window={hwnd:?} ex_style={ex_style:#x}");
             PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).ok();
         }
     }
