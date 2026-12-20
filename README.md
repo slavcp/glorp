@@ -34,14 +34,13 @@ Consider using the CPU Throttler in such scenario
   - [Git LFS](https://git-lfs.com) `git lfs install`
   - [Rust & Cargo](https://rustup.rs/)
   - [Microsoft Visual C++](https://visualstudio.microsoft.com/downloads/)
-  - [Node](https://nodejs.org/)
-  - [pnpm](https://pnpm.io/installation)
+  - [Bun](https://bun.sh/)
   - [WiX 6 **(if packaging)**](https://github.com/wixtoolset/wix/releases)
 
 1. `git clone https://github.com/slavcp/glorp.git`
 2. `cd glorp`
-3. `pnpm i`
-4. `pnpm build`
+3. `bun i`
+4. `bun run build`
 
 ## Credits
 

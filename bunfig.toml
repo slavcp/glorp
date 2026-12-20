@@ -1,0 +1,15 @@
+[fmt]
+useTabs = true
+printWidth = 120
+ignorePatterns = ["target/**", "*.wxs", "bun.lock"]
+
+[lint]
+ignorePatterns = ["target/**"]
+
+[lint.globals]
+hook = "readonly"
+setStyle = "readonly"
+onCompGameReady = "readonly"
+waitForElement = "readonly"
+createPairedStatController = "readonly"
+windows = "readonly"

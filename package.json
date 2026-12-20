@@ -1,18 +1,13 @@
 {
 	"type": "module",
 	"scripts": {
-		"esbuild": "node esbuild.config.mjs",
-		"dev": "pnpm run esbuild && cargo build --workspace --features verbose-logs && node postbuild.js debug && cargo run --features editor-ignore,verbose-logs",
-		"build": "pnpm run esbuild && cargo build --workspace --release --features packaged,editor-ignore --target x86_64-pc-windows-msvc && node postbuild.js x86_64-pc-windows-msvc/release",
-		"build:auto-update": "pnpm run esbuild && cargo build --workspace --release --features packaged,auto-update,editor-ignore --target x86_64-pc-windows-msvc && node postbuild.js x86_64-pc-windows-msvc/release",
-		"package": "pnpm run build:auto-update && wix build ./resources/installer_script.wxs -ext WixToolset.Util.wixext -o target/glorp-setup-x86_64.msi"
-	},
-	"devDependencies": {
-		"@biomejs/biome": "^2.6.9",
-		"esbuild": "^0.28.2"
+		"bundle": "bun build.js",
+		"dev": "bun run bundle && cargo build --workspace --features verbose-logs && bun postbuild.js debug && cargo run --features editor-ignore,verbose-logs",
+		"build": "bun run bundle && cargo build --workspace --release --features packaged,editor-ignore --target x86_64-pc-windows-msvc && bun postbuild.js x86_64-pc-windows-msvc/release",
+		"build:auto-update": "bun run bundle && cargo build --workspace --release --features packaged,auto-update,editor-ignore --target x86_64-pc-windows-msvc && bun postbuild.js x86_64-pc-windows-msvc/release",
+		"package": "bun run build:auto-update && wix build ./resources/installer_script.wxs -ext WixToolset.Util.wixext -o target/glorp-setup-x86_64.msi"
 	},
 	"dependencies": {
-		"marked": "^18.3.0"
-	},
-	"packageManager": "pnpm@12.23.0"
+		"marked": "^18.4.2"
+	}
 }
